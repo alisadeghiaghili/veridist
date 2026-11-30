@@ -1,0 +1,22 @@
+{
+  "generated_at": "2026-11-29T11:15:09.764302+00:00",
+  "package": "veridist",
+  "version": "2.2.1",
+  "audit_tests": {
+    "passed": 329,
+    "failed": 1,
+    "skipped": 0,
+    "errors": 0
+  },
+  "mutation": {
+    "killed": 4,
+    "total": 4,
+    "tool": "representative harness (mutmut 3.7.0 cannot run on Windows)"
+  },
+  "coverage_audit_only": {
+    "statements": 9929,
+    "missed": 2666,
+    "percent": 73.0
+  },
+  "benchmark": "see results/benchmarks/benchmark_output.txt"
+}
