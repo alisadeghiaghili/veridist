@@ -172,3 +172,6 @@ data/processed/
 !docs/**/*.png
 !docs/**/*.jpg
 !examples/**/*.png
+
+# Graphify
+python/graphify-out

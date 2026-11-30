@@ -1,0 +1,66 @@
+{
+  "audit_name": "veridist-2.2.1-quality-audit",
+  "package": "veridist",
+  "package_version": "2.2.1",
+  "target_repo": "E:\\AIProjects\\veridist-versions\\verisidt-2.2.1",
+  "git_commit": "8d6a3b7f96e6c34e8f048c60927c2666870fbfe6",
+  "git_branch": "version-2.2.1",
+  "audited_at": "2026-11-29",
+  "audit_root": "quality_audit",
+
+  "package_root": "python",
+  "package_src": "python/src/veridist",
+  "existing_tests": "python/tests",
+
+  "legacy_note": "Root pyproject.toml, distfit_pro/ and root tests/ belong to the legacy distfit-pro 1.0.0 project and are OUT OF SCOPE. The real package is python/src/veridist (2.2.1).",
+
+  "environment": {
+    "interpreter": "system py launcher",
+    "python_version": "3.13.14",
+    "note": "Bundled python/veridistenv venv (Python 3.13) has ONLY numpy/pandas/scipy — no pytest/coverage/mutmut/hypothesis/mypy. The system Python 3.13.14 has pytest 9.1.1, scipy 1.18.0, mpmath 1.3.0, PyYAML 6.0.3, pyarrow 25.0.0; polars 2.2.0 and duckdb 2.0.1 were installed by the audit to enable full collection.",
+    "shadow_warning": "System site-packages contains an OLD veridist 1.0.1. PYTHONPATH=python/src MUST be set so 2.2.1 shadows it. Verified: with PYTHONPATH, veridist.__file__ resolves to python/src/veridist and __version__ == 2.2.1.",
+    "run_from": "python",
+    "run_command": "PYTHONPATH=src py -m pytest <targets> -p no:cacheprovider"
+  },
+
+  "test_targets": {
+    "existing": ["tests/unit", "tests/contract", "tests/reference", "tests/conformance", "tests/property", "tests/statistical", "tests/scale", "tests/quality", "tests/docs"],
+    "existing_excluded": ["tests/browser (requires playwright; out of scope, not installed)"],
+    "new": ["quality_audit/tests"]
+  },
+
+  "coverage_gate": {
+    "source": "python/quality/coverage-manifest.json + python/tools/check_coverage.py",
+    "global_line": 0.95,
+    "global_branch": 0.95,
+    "critical_modules": 0.98,
+    "critical_module_names": ["domain", "statistics", "families", "engine", "scale"],
+    "per_file": 0.90,
+    "note": "These are ENFORCED minimums, not measured values. The README >=95% badge states the required threshold only."
+  },
+
+  "mutation": {
+    "tool": "mutmut 3.7.0 (pinned)",
+    "min_score_critical": 0.8,
+    "shards": ["domain", "statistics", "families", "engine", "scale-fit", "scale-inference", "scale-io", "scale-runtime"],
+    "audit_scope": "Scoped to the 2.2.1 core statistical modules (domain/statistics/families) for feasibility; full 8-shard run is CI-scale."
+  },
+
+  "distribution_families": ["exponential", "weibull_min", "lognormal", "gamma", "normal", "gumbel_right"],
+  "scalar_ops": ["logpdf", "cdf", "sf", "ppf", "sample"],
+
+  "known_limits_file": "python/KNOWN_LIMITS.md",
+  "respect_constraints": [
+    "Scale engine (veridist.scale): exact-uncensored-only. No right censoring, weights, truncation, covariates, free location at scale.",
+    "CSV path (fit_exponential_csv): rate-only exponential only; strictly 'time,event_observed' UTF-8.",
+    "refit_monte_carlo_gof / assess_families: finite, uncensored, in-memory only; >=3 obs except exponential (>=1); censored rejected with TypeError; default cap 100000 obs.",
+    "Lifetime families (exp/weibull/gamma/lognormal) support (0,inf); normal & gumbel_right support all real line.",
+    "uncertainty(): large-sample; profile intervals for derived quantities only for exponential & weibull; exact only for uncensored exponential rate."
+  ],
+
+  "change_control": {
+    "allowed_write": ["quality_audit/**"],
+    "prohibited": ["production source (python/src)", "existing tests (python/tests)", "existing config", "dependencies/versions of the package", "git history", "commits/pushes"],
+    "deps_installed_for_audit_only": ["polars 2.2.0", "duckdb 2.0.1"]
+  }
+}

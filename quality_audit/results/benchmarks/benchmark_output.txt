@@ -1,0 +1,27 @@
+=== Veridist 2.2.1 performance benchmark (this machine) ===
+numpy 2.4.6, Python 3.13.14, median of 5 runs
+
+--- scalar distribution ops (latency) ---
+  cdf weibull_min:         6500.0 ns
+  cdf normal:              4200.0 ns
+  cdf gamma:               6800.0 ns
+  ppf gamma:             373600.0 ns
+  logpdf lognormal:       97600.0 ns
+
+--- array distribution ops ---
+  cdf weibull_min n=1e4:     0.234 ms
+  cdf normal    n=1e4:       5.080 ms
+  ppf gamma     n=1e4:    3156.662 ms
+  cdf weibull_min n=1e6:    32.710 ms
+
+--- in-memory fit (n=1e5) ---
+  exponential:    79.198 ms
+  weibull_min:   550.903 ms
+  gamma:          43.200 ms
+
+--- scale fit (out-of-memory path) ---
+  exponential n=1000000:   24.702 ms
+
+--- refit Monte Carlo GOF (calibration) ---
+  exponential n=1e3, 200 replicates:  134.729 ms
+  assess_families 4 fams, 100 replicates: 1417.951 ms
