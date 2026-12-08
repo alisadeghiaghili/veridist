@@ -262,7 +262,12 @@ def _projected_chunks(row_group: Any, column: str) -> tuple[Any, ...]:
 
 
 def _content_digest(path: Path, chunks: Sequence[Any]) -> str:
-    """The SHA-256 of the stored bytes of the given column chunks, in bounded blocks."""
+    """The SHA-256 of the stored bytes of the given column chunks, in bounded blocks.
+
+    Every read must return the whole block it asked for: a file truncated between
+    the stat and the hashing would otherwise contribute partial bytes to the
+    fingerprint. A short read is ``SOURCE_UNREADABLE``, never a silent digest.
+    """
 
     digest = sha256()
     with path.open("rb") as stream:
@@ -273,7 +278,11 @@ def _content_digest(path: Path, chunks: Sequence[Any]) -> str:
                 stream.seek(chunk.data_page_offset)
             size = chunk.total_compressed_size
             for position in range(0, size, CONTENT_BLOCK_BYTES):
-                digest.update(stream.read(min(CONTENT_BLOCK_BYTES, size - position)))
+                count = min(CONTENT_BLOCK_BYTES, size - position)
+                block = stream.read(count)
+                if len(block) != count:
+                    raise ScaleSourceError(ScaleSourceErrorCode.SOURCE_UNREADABLE)
+                digest.update(block)
     return digest.hexdigest()
 
 
