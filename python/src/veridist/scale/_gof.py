@@ -326,11 +326,13 @@ def enclose(counts: Any, rows: int, exponent: int) -> Enclosure:
     ``counts`` are the ``2 B - 1`` region counts of ``rows`` rows. The arithmetic of the
     Kolmogorov-Smirnov bounds is in exact integers (``rows * B`` is below ``MAX_PRODUCT``); each
     bound is one correctly rounded division pushed outward by one unit in the last place.
-    ``ValueError`` for fewer than two bins.
+    ``ValueError`` for fewer than two bins or a non-positive ``rows``.
     """
 
     if exponent < MIN_BIN_EXPONENT:
         raise ValueError("exponent must be at least MIN_BIN_EXPONENT")
+    if rows <= 0:
+        raise ValueError("rows must be positive")
     np = numpy_module()
     bins = bin_count(exponent)
     cumulative = np.cumsum(counts)
