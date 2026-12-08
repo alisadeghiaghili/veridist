@@ -417,7 +417,7 @@ def fit_exponential_checkpointed_csv(
 
     if isinstance(path, Path):
         pass
-    elif isinstance(path, (str, os.PathLike)):
+    elif isinstance(path, str | os.PathLike):
         path = Path(path)
     else:
         raise TypeError("path must be a pathlib.Path, str, or os.PathLike[str]")
@@ -541,7 +541,7 @@ def create_checkpointed_csv_store(
 
     if isinstance(csv_path, Path):
         pass
-    elif isinstance(csv_path, (str, os.PathLike)):
+    elif isinstance(csv_path, str | os.PathLike):
         csv_path = Path(csv_path)
     else:
         raise TypeError("csv_path must be a pathlib.Path, str, or os.PathLike[str]")

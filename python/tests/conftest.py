@@ -74,7 +74,7 @@ _next_call_id = 0
 def _register(buffer: BoundedChunkBuffer, operation: str, timeout: object) -> int:
     global _next_call_id
     allowance = CALL_SLACK_SECONDS
-    if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0:
+    if isinstance(timeout, int | float) and not isinstance(timeout, bool) and timeout > 0:
         allowance += float(timeout)
     with _active_lock:
         _next_call_id += 1

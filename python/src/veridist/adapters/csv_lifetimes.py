@@ -256,7 +256,7 @@ class CsvLifetimeAdapter:
 
     def __post_init__(self) -> None:
         if not isinstance(self.path, Path):
-            if isinstance(self.path, (str, os.PathLike)):
+            if isinstance(self.path, str | os.PathLike):
                 object.__setattr__(self, "path", Path(self.path))
             else:
                 raise TypeError("path must be a pathlib.Path, str, or os.PathLike[str]")
