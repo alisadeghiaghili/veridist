@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from importlib import import_module
 from itertools import islice
-from math import expm1, fsum, isfinite, log, sqrt
+from math import expm1, floor, fsum, isfinite, log, sqrt
 from typing import Any, Final, cast
 
 from veridist.domain._numeric import is_float, is_integer, is_real
@@ -91,6 +91,26 @@ class GofFitError(VeridistError, RuntimeError):
         )
         self.family = family
         self.code = code
+
+
+class MonteCarloRefitFailure(VeridistError, RuntimeError):
+    """Every requested Monte Carlo refit failed, so no summary can be computed.
+
+    ``code`` is ``"MONTE_CARLO_REFITS_FAILED"`` and ``replicates`` is the number
+    of replicates that were requested: each one drew a sample from the fitted
+    model with the caller's generator and its refit declined to report a point
+    estimate.  Failed refits are counted, never retried, and no p-value or
+    bootstrap interval is computed from them.
+    """
+
+    code = "MONTE_CARLO_REFITS_FAILED"
+
+    def __init__(self, replicates: int) -> None:
+        super().__init__(
+            f"all Monte Carlo refits failed: every one of the {replicates} requested "
+            "replicates declined to report a refit; no summary is computed from failed refits"
+        )
+        self.replicates = replicates
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,6 +202,15 @@ class CalibrationSummary:
 
 @dataclass(frozen=True, slots=True)
 class BootstrapInterval:
+    """A percentile bootstrap confidence interval for one fitted parameter.
+
+    ``lower`` and ``upper`` are finite real endpoints with ``lower <= upper``.
+    The three counts account for every requested replicate:
+    ``successful_replicates + failed_replicates == requested_replicates``.
+    ``method`` names the estimator and ``rng_policy`` the randomness policy;
+    see :func:`bootstrap_interval` for what produces one.
+    """
+
     lower: float
     upper: float
     requested_replicates: int
@@ -189,6 +218,31 @@ class BootstrapInterval:
     failed_replicates: int
     method: str
     rng_policy: str = "caller_owned_generator"
+
+    def __post_init__(self) -> None:
+        for name, bound in (("lower", self.lower), ("upper", self.upper)):
+            if not is_real(bound):
+                raise TypeError(f"{name} must be a real number")
+            if not isfinite(bound):
+                raise ValueError(f"{name} must be finite")
+        if self.lower > self.upper:
+            raise ValueError("lower must not exceed upper")
+        for name, total in (
+            ("requested_replicates", self.requested_replicates),
+            ("successful_replicates", self.successful_replicates),
+            ("failed_replicates", self.failed_replicates),
+        ):
+            if not is_integer(total):
+                raise TypeError(f"{name} must be an integer")
+            if total < 0:
+                raise ValueError(f"{name} must be non-negative")
+        if self.successful_replicates + self.failed_replicates != self.requested_replicates:
+            raise ValueError("successful and failed replicates must sum to requested_replicates")
+        for name, label in (("method", self.method), ("rng_policy", self.rng_policy)):
+            if type(label) is not str:
+                raise TypeError(f"{name} must be a built-in string")
+            if not label:
+                raise ValueError(f"{name} must not be empty")
 
 
 #: Families whose observations are lifetimes: strictly positive values.
@@ -374,7 +428,7 @@ def _summarize(
     """Turn exceedance counts into p-values, a Monte Carlo standard error and an interval."""
 
     if successful == 0:
-        raise RuntimeError("all Monte Carlo refits failed")
+        raise MonteCarloRefitFailure(replicates)
     p_values = {
         statistic: (exceedances[statistic] + 1.0) / (successful + 1.0) for statistic in requested
     }
@@ -556,7 +610,7 @@ def refit_monte_carlo_gof(
     against the refit model's CDF.  The p-value of a statistic is
     ``(exceedances + 1) / (successful + 1)``.  A replicate whose refit fails is
     counted in ``failed_replicates``; it is neither retried nor hidden, and if
-    every replicate fails a ``RuntimeError`` is raised.
+    every replicate fails a :class:`MonteCarloRefitFailure` is raised.
 
     The cost is ``replicates`` times the cost of one fit to a sample of this size, so a sample of
     more than ``max_observations`` observations (``REFIT_MAX_OBSERVATIONS`` unless raised), and a
@@ -570,6 +624,118 @@ def refit_monte_carlo_gof(
     floats = _model_values(family_id, values)
     return _model_refit_gof(
         family_id, floats, _observed_fit(family_id, floats), requested, count, rng
+    )
+
+
+def _linear_quantile(estimates: Sequence[float], probability: float) -> float:
+    """The ``probability`` quantile of the estimates, with linear interpolation.
+
+    The position ``(n - 1) * probability`` in the sorted estimates is bracketed
+    by two values (or by one, at the ends); the result interpolates linearly
+    between them.  This is the ``linear`` method (R type 7, NumPy's default),
+    applied to both endpoints of a percentile bootstrap interval.
+    """
+
+    ordered = sorted(estimates)
+    position = probability * (len(ordered) - 1)
+    lower = floor(position)
+    upper = min(lower + 1, len(ordered) - 1)
+    fraction = position - lower
+    return ordered[lower] + fraction * (ordered[upper] - ordered[lower])
+
+
+def bootstrap_interval(
+    *,
+    observations: Iterable[float],
+    family: FamilyId | str,
+    parameter: str,
+    replicates: int,
+    rng: object,
+    confidence: float = 0.95,
+    max_observations: int = REFIT_MAX_OBSERVATIONS,
+) -> BootstrapInterval:
+    """Percentile bootstrap confidence interval for one parameter of one MLE fit.
+
+    ``family`` is any of the six registered families (a
+    :class:`~veridist.families.registry.FamilyId` or its string value) and
+    ``observations`` follow the admission rules of :func:`refit_monte_carlo_gof`:
+    finite, exactly observed real numbers, strictly positive for the lifetime
+    families (``exponential``, ``gamma``, ``weibull_min``, ``lognormal``), any
+    real number for ``normal`` and ``gumbel_right``, at least the family's
+    minimum count.  Censored observations are not supported and raise
+    ``TypeError``.  A sample of more than ``max_observations`` observations
+    (``REFIT_MAX_OBSERVATIONS`` unless raised), and a scale source, are refused
+    with :class:`RefitGofRefused`; the interval is never made on a subsample.
+
+    The observed sample is fitted with the library's own maximum-likelihood fit;
+    if that fit fails, :class:`GofFitError` names the failure code and no
+    interval is computed.  ``parameter`` must name one of that fit's parameters
+    (the ``rate`` of the exponential, ``shape`` and ``scale`` of the gamma, and
+    so on); an unknown name raises ``ValueError``.  Each of the ``replicates``
+    replicates then draws as many observations as the sample has from the
+    fitted model with ``rng``, refits the family, and records the parameter of
+    the refit.  A replicate whose refit fails is counted in
+    ``failed_replicates``; it is neither retried nor hidden, and if every
+    replicate fails a :class:`MonteCarloRefitFailure` is raised.
+
+    The interval is the percentile method at level ``confidence``: the
+    ``(1 - confidence) / 2`` and ``1 - (1 - confidence) / 2`` quantiles of the
+    successful refit estimates, each taken with linear interpolation between
+    the two sorted estimates that bracket its position ``(n - 1) * q`` (the
+    ``linear`` method, R type 7; see :func:`_linear_quantile`).  The cost is
+    ``replicates`` times the cost of one fit to a sample of this size.
+
+    The caller owns ``rng``: the result is deterministic for a given seed, so
+    two calls with equal seeds, the same sample, family, parameter and
+    ``replicates`` produce the identical :class:`BootstrapInterval`.
+    """
+
+    np = import_module("numpy")
+
+    family_id = FAMILY_REGISTRY.lookup(family).id
+    if not is_integer(replicates) or replicates < 1:
+        raise ValueError("replicates must be a positive integer")
+    if not isinstance(rng, np.random.Generator):
+        raise TypeError("rng must be a numpy.random.Generator")
+    if not is_float(confidence) or not 0.0 < confidence < 1.0:
+        raise ValueError("confidence must be a real probability strictly between zero and one")
+    count = int(replicates)
+    level = float(confidence)
+    values = _plain_values(observations, _checked_limit(max_observations))
+    floats = _model_values(family_id, values)
+    fitted = _observed_fit(family_id, floats)
+    if type(parameter) is not str:
+        raise TypeError("parameter must be a built-in string")
+    if parameter not in fitted.parameters:
+        raise ValueError(
+            f"parameter must name a parameter of the {family_id.value} fit: "
+            + ", ".join(fitted.parameters)
+        )
+    size = len(floats)
+    parameters = dict(fitted.parameters)
+    estimates: list[float] = []
+    failed = 0
+    for _ in range(count):
+        try:
+            drawn = sorted(float(value) for value in sample(family_id, size, rng=rng, **parameters))
+            refit, _ = _converged_fit(family_id, drawn)
+        except (ArithmeticError, ValueError):
+            refit = None
+        if refit is None:
+            failed += 1
+            continue
+        estimates.append(float(refit.parameters[parameter]))
+    successful = len(estimates)
+    if not estimates:
+        raise MonteCarloRefitFailure(count)
+    tail = (1.0 - level) / 2.0
+    return BootstrapInterval(
+        _linear_quantile(estimates, tail),
+        _linear_quantile(estimates, 1.0 - tail),
+        count,
+        successful,
+        failed,
+        "percentile",
     )
 
 
@@ -777,12 +943,14 @@ __all__ = [
     "GofStatistic",
     "InformationCriteria",
     "ModelSelection",
+    "MonteCarloRefitFailure",
     "REFIT_MAX_OBSERVATIONS",
     "RefitGofRefused",
     "RefitMonteCarloGof",
     "RefitRefusedReason",
     "SelectionCode",
     "assess_families",
+    "bootstrap_interval",
     "compare_models",
     "information_criteria",
     "refit_monte_carlo_gof",
