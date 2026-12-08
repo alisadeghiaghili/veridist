@@ -35,3 +35,12 @@ python docs/toolchain.py render docs/_build/de/html de
 `toolchain.py render` requires an explicit `lang` and `dir` on every HTML page.
 For Persian it also requires the RTL stylesheet and at least one rendered code
 block. Generated `_build` files are evidence artifacts and are not committed.
+
+Parity scope. The manifest covers the five Sphinx pages under `docs/source`;
+their translations are checked message by message. The repository and package
+markdown (README, capability guide, KNOWN_LIMITS in en/fa/de) is checked
+structurally instead: the same section order and the same executable examples.
+The Persian markdown carries RTL HTML markup, so its byte size runs ahead of
+the English text — `docs/capability-guide.fa.md` is about 48% larger in bytes
+while its tag-stripped prose is about 6% shorter than the English page. File
+size alone is therefore not a parity signal for the markdown documents.

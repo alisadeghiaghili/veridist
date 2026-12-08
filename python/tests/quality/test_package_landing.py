@@ -100,7 +100,10 @@ class PackageLandingContractTests(unittest.TestCase):
             "License text copyright (c) 2024 MariaDB plc, All Rights Reserved.",
             '"Business Source License" is a trademark of MariaDB plc.',
             "Licensor: Ali Sadeghi Aghili",
-            "Licensed Work: veridist 2.0.0 The Licensed Work is (c) 2026 Ali Sadeghi Aghili.",
+            (
+                "Licensed Work: the veridist package and all of its releases "
+                "The Licensed Work is (c) 2026 Ali Sadeghi Aghili."
+            ),
             (
                 "Additional Use Grant: You may make production use of the Licensed Work only "
                 "for non-commercial purposes: personal use, academic research and teaching, "
