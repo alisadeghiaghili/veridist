@@ -282,6 +282,21 @@ def _safe_evaluate(model: Model, theta: tuple[float, ...]) -> Evaluation | None:
     return evaluation if isfinite(evaluation.value) else None
 
 
+def _maximum_log_likelihood(model: Model, theta: tuple[float, ...]) -> float | None:
+    """The log-likelihood at ``theta``, or ``None`` when it cannot be evaluated.
+
+    The same ``(ArithmeticError, ValueError)`` handling as :func:`_safe_evaluate` and
+    ``_QuantityCurve._log_likelihood``, so an extreme fitted parameter surfaces no raw
+    arithmetic error from a profile interval; a non-finite value counts as unevaluable.
+    """
+
+    try:
+        value = model.log_likelihood(theta)
+    except (ArithmeticError, ValueError):
+        return None
+    return value if isfinite(value) else None
+
+
 def _maximize_nuisance(
     model: Model,
     theta_at: Callable[[float], tuple[float, ...]],
@@ -614,8 +629,14 @@ class FitUncertainty:
     def _profile_parameter_interval(self, index: int, level: float, z: float) -> ParameterInterval:
         model = self._model
         curve = _ParameterCurve(model, self.estimates, self.covariance, index, z)
-        maximum = model.log_likelihood(self.estimates)
         floor = 0.0 if model.positive[index] else -inf
+        maximum = _maximum_log_likelihood(model, self.estimates)
+        if maximum is None:
+            # The likelihood cannot be evaluated at the estimate (an extreme fitted
+            # parameter), so no side of the profile can be shown to cross: report the
+            # interval unbounded on both sides rather than a raw arithmetic error, the
+            # way the curve searches treat an unevaluable point.
+            return ParameterInterval(floor, inf, level, "profile", True, True)
         lower, upper, lower_open, upper_open = _profile_interval(curve, level, maximum, floor=floor)
         return ParameterInterval(lower, upper, level, "profile", lower_open, upper_open)
 
@@ -702,8 +723,15 @@ class FitUncertainty:
             )
         step = z * (error / (estimate * (1.0 - estimate)) if scale == "logit" else error / estimate)
         curve = _QuantityCurve(model, self.estimates, reparameterization, scale, estimate, step)
+        maximum = _maximum_log_likelihood(model, self.estimates)
+        if maximum is None:
+            # As in _profile_parameter_interval: the likelihood cannot be evaluated at
+            # the estimate, so no side of the profile can be shown to cross. Report the
+            # estimate unbounded on both sides with the floor (0.0) and cap (inf) that
+            # the crossing search itself reports for sides that never cross.
+            return DerivedEstimate(estimate, 0.0, inf, "profile", level, True, True)
         lower, upper, lower_open, upper_open = _profile_interval(
-            curve, level, model.log_likelihood(self.estimates), floor=0.0
+            curve, level, maximum, floor=0.0
         )
         return DerivedEstimate(estimate, lower, upper, "profile", level, lower_open, upper_open)
 

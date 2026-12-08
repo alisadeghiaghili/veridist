@@ -423,6 +423,87 @@ class MaximizeNuisanceProbes(unittest.TestCase):
         self.assertIsNotNone(uncertainty._safe_evaluate(FakeModel(_concave(0.0)), (0.0, 0.0)))
 
 
+class DerivedProfileModel(FakeModel):
+    """A two-parameter model with a positive-support mean and a mean profile."""
+
+    positive_support = True
+
+    def mean(self, theta: tuple[float, ...]) -> float:
+        return math.exp(theta[1])
+
+    def reparameterization(self, quantity: str, argument: float) -> uncertainty.Reparameterization:
+        assert quantity == "mean"
+        assert argument == 0.0
+        return uncertainty.Reparameterization(None, lambda value, _free: (0.0, math.log(value)))
+
+
+class ProfileMaximumProbes(unittest.TestCase):
+    """The profile maximum of a fit is evaluated behind a guard, never raw."""
+
+    def fitted(self, model: Model) -> uncertainty.FitUncertainty:
+        return uncertainty.FitUncertainty(
+            FamilyId.NORMAL, ("a", "b"), (1.0, 2.0), ((1.0, 0.0), (0.0, 1.0)), model
+        )
+
+    def test_the_maximum_helper_reports_none_for_an_unevaluable_likelihood(self) -> None:
+        failing = FakeModel(_concave(3.0), fail_at=lambda b: True)
+        self.assertIsNone(uncertainty._maximum_log_likelihood(failing, (1.0, 2.0)))
+        nonfinite = FakeModel(lambda b: (math.inf, 0.0, -1.0))
+        self.assertIsNone(uncertainty._maximum_log_likelihood(nonfinite, (0.0, 0.0)))
+        self.assertEqual(
+            uncertainty._maximum_log_likelihood(FakeModel(_concave(3.0)), (1.0, 2.0)), -0.5
+        )
+
+    def test_an_unevaluable_maximum_gives_an_unbounded_interval_not_an_error(self) -> None:
+        # An extreme fitted parameter used to surface a raw OverflowError from
+        # interval_details(method="profile"); the guard reports both sides unbounded.
+        model = FakeModel(_concave(3.0), positive=True, fail_at=lambda b: b == 2.0)
+        details = self.fitted(model).interval_details(0.95, "profile")
+        for name in ("a", "b"):
+            with self.subTest(name=name):
+                interval = details[name]
+                self.assertTrue(interval.lower_unbounded)
+                self.assertTrue(interval.upper_unbounded)
+                self.assertEqual(interval.method, "profile")
+        # A parameter on the whole real line floors at -inf, a positive one at 0.
+        self.assertEqual(details["a"].lower, -math.inf)
+        self.assertEqual(details["b"].lower, 0.0)
+        self.assertEqual(details["a"].upper, math.inf)
+        self.assertEqual(details["b"].upper, math.inf)
+
+    def test_a_computable_maximum_gives_the_expected_crossings(self) -> None:
+        details = self.fitted(FakeModel(_concave(3.0))).interval_details(0.95, "profile")
+        interval = details["b"]
+        self.assertFalse(interval.lower_unbounded)
+        self.assertFalse(interval.upper_unbounded)
+        half = math.sqrt(1.0 + uncertainty._chi_square_1(0.95))
+        self.assertAlmostEqual(interval.lower, 3.0 - half, delta=1e-6)
+        self.assertAlmostEqual(interval.upper, 3.0 + half, delta=1e-6)
+
+    def test_an_unevaluable_maximum_gives_an_unbounded_derived_profile(self) -> None:
+        # The derived profile of the mean used to surface a raw ArithmeticError from
+        # model.log_likelihood at the estimates; the guard reports both sides
+        # unbounded with the floor (0.0) and cap (inf) of a never-crossing side.
+        model = DerivedProfileModel(_concave(3.0), fail_at=lambda b: b == 2.0)
+        derived = self.fitted(model).mean(0.95, "profile")
+        self.assertEqual(derived.estimate, math.exp(2.0))
+        self.assertEqual(derived.method, "profile")
+        self.assertTrue(derived.lower_unbounded)
+        self.assertTrue(derived.upper_unbounded)
+        self.assertEqual(derived.lower, 0.0)
+        self.assertEqual(derived.upper, math.inf)
+
+    def test_a_computable_maximum_gives_the_expected_derived_profile(self) -> None:
+        derived = self.fitted(DerivedProfileModel(_concave(3.0))).mean(0.95, "profile")
+        self.assertEqual(derived.estimate, math.exp(2.0))
+        self.assertEqual(derived.method, "profile")
+        self.assertFalse(derived.lower_unbounded)
+        self.assertFalse(derived.upper_unbounded)
+        half = math.sqrt(1.0 + uncertainty._chi_square_1(0.95))
+        self.assertAlmostEqual(derived.lower, math.exp(3.0 - half), delta=1e-6)
+        self.assertAlmostEqual(derived.upper, math.exp(3.0 + half), delta=1e-6)
+
+
 class EvidenceProbes(unittest.TestCase):
     def test_uncertainty_is_cached_per_parameter_vector(self) -> None:
         evidence = FitEvidence((1.0, 2.0, 4.0, 3.0), (5.0,))
