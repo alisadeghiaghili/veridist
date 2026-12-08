@@ -5,6 +5,15 @@ internals stay in their submodules (``veridist.engine`` and friends). The
 package imports only the standard library; ``numpy`` is loaded on first use of
 an array operation. Fits of exact data that does not fit in memory are the
 separate public namespace ``veridist.scale``, which is not exported here.
+
+Beyond the top level, the user API lives in two further submodules that are
+imported from their own namespace (``from veridist.inference import ...``,
+never from the top level): ``veridist.inference`` provides the small inference
+cells — ``refit_monte_carlo_gof``, ``bootstrap_interval`` with
+``BootstrapInterval``, ``assess_families``, ``compare_models`` and
+``information_criteria``, with their typed failures such as
+``MonteCarloRefitFailure`` — and ``veridist.scale`` provides the large-data
+fits and their large-n goodness of fit.
 """
 
 __version__ = "2.2.1"
