@@ -4,6 +4,20 @@ All notable changes to DistFit Pro will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+> **Correction note (2026-12-08).** Two claims in the historical entries below are
+> corrected here without rewriting those entries:
+>
+> 1. The 1.0.0 entry's "30 statistical distributions (25 continuous + 5 discrete)"
+>    claim is incorrect. The shipped code contains **25 distribution classes
+>    (20 continuous + 5 discrete)** per `distfit_pro/core/distributions.py`. Of the
+>    continuous distributions listed in the "Distribution List" section, Fréchet,
+>    Inverse Gamma, Log-Logistic, Inverse Gaussian, Generalized Pareto (GPD),
+>    Nakagami, and Rice were **never implemented**, while Wald and Burr (shipped,
+>    and not in that list) were.
+> 2. Any MIT license references in historical entries (including the "License"
+>    section of this file) are superseded: this project's license is **BUSL-1.1**
+>    (see [legacy/LICENSE](LICENSE)).
+
 ## [Unreleased]
 
 ### Added
@@ -264,7 +278,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## License
 
-MIT License - see LICENSE file for details.
+BUSL-1.1 (Business Source License 1.1) - see [LICENSE](LICENSE) for details.
 
 ---
 

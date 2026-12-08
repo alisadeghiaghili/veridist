@@ -5,7 +5,7 @@
 **Comprehensive Guide to Distribution Fitting in Python**
 
 [![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![License: BUSL-1.1](https://img.shields.io/badge/License-BUSL--1.1-yellow.svg)](../LICENSE)
 
 [Quick Start](#quick-start) • [Examples](#examples-overview) • [Learning Path](#learning-path) • [Real-World Applications](#real-world-applications)
 
@@ -521,7 +521,7 @@ We welcome contributions! Here's how:
 
 ## 📄 License
 
-MIT License - see [LICENSE](../LICENSE) for details
+BUSL-1.1 (Business Source License 1.1) - see [LICENSE](../LICENSE) for details
 
 ---
 

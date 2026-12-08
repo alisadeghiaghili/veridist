@@ -19,6 +19,8 @@
 
 <p dir="rtl" align="right"><bdi dir="ltr">Veridist</bdi> ترکیبی از <bdi dir="ltr"><em>verified</em></bdi> و <bdi dir="ltr"><em>distribution</em></bdi> است: «برازش توزیع با قابلیت راستی‌آزمایی». اجرای موفقِ محاسبه به‌معنای درست‌بودن مدل نیست؛ نتیجه باید با فرض‌هایش خوانده شود.</p>
 
+<p dir="rtl" align="right">ریشهٔ مخزن دیگر هیچ بسته‌ای را بسته‌بندی نمی‌کند: بایگانی منجمد <bdi dir="ltr">DistFit Pro</bdi> قدیمی زیر [legacy/](legacy/) قرار دارد، در حالی که <bdi dir="ltr">veridist</bdi> از [python/](python/) ساخته می‌شود و از PyPI نصب می‌گردد.</p>
+
 اکنون می‌توانید:
 
 - مدل‌های نمایی، وایبول، لگ‌نرمال، گاما، نرمال یا گامبل راست را برازش دهید؛

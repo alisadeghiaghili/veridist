@@ -10,7 +10,6 @@ _VERIDIST_PREFIXES = ("python/",)
 _VERIDIST_PATHS = frozenset(
     {
         "README.md",
-        "CHANGELOG.md",
         "README.fa.md",
         "README.de.md",
         "SECURITY.md",

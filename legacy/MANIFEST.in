@@ -1,13 +1,11 @@
 # MANIFEST.in
 # Specifies additional files to include in the distribution package
+# Paths are relative to legacy/ (the frozen distfit-pro package root).
 
 # Documentation
 include README.md
-include README.fa.md
-include README.de.md
 include LICENSE
 include CHANGELOG.md
-include CONTRIBUTING.md
 
 # Locale files (translations)
 recursive-include distfit_pro/locales *.json

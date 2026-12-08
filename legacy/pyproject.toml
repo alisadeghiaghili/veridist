@@ -11,6 +11,9 @@ authors = [
 description = "Professional distribution fitting library with 25 distributions, GOF tests, bootstrap CI, and multilingual support"
 readme = "README.md"
 license = {file = "LICENSE"}
+# Identity note: this file builds the frozen legacy distfit-pro 1.0.0 package.
+# "README.md" and "LICENSE" resolve inside legacy/ (the frozen banner and a
+# byte-identical copy of the root BUSL-1.1 license), not at the repository root.
 requires-python = ">=3.8"
 classifiers = [
     "Development Status :: 5 - Production/Stable",

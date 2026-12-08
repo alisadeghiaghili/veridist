@@ -9,7 +9,7 @@ and beautiful visualizations.
 Author: Ali Sadeghi Aghili
 Email: alisadeghiaghili@gmail.com
 Version: 1.0.0
-License: MIT
+License: BUSL-1.1
 
 Features:
 ---------
@@ -41,7 +41,7 @@ For more examples, see: https://github.com/alisadeghiaghili/py-distfit-pro
 __version__ = "1.0.0"
 __author__ = "Ali Sadeghi Aghili"
 __email__ = "alisadeghiaghili@gmail.com"
-__license__ = "MIT"
+__license__ = "BUSL-1.1"
 
 # ============================================================================
 # CORE DISTRIBUTIONS

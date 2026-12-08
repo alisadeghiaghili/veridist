@@ -59,7 +59,7 @@ Learning Path:
 5. Master 07_advanced_topics/ for complex scenarios
 
 Author: Ali Sadeghi Aghili
-License: MIT
+License: BUSL-1.1
 """
 
 __version__ = '1.0.0'

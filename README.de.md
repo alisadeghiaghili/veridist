@@ -17,6 +17,8 @@ Veridist ist eine Python-Bibliothek für **Lebensdauerdaten und Zuverlässigkeit
 
 Der Name **Veridist** verbindet *verified* und *distribution*: Verteilungsanpassung mit Überprüfbarkeit. Ein erfolgreich ausgeführter Fit erklärt ein Modell nicht automatisch für angemessen.
 
+Die Repository-Wurzel verpackt nichts mehr: Das eingefrorene Altprojekt DistFit Pro liegt unter [legacy/](legacy/), während veridist aus [python/](python/) gebaut und über PyPI installiert wird.
+
 Veridist unterstützt heute:
 
 - Fits von Exponential-, Weibull-Minimum-, Lognormal-, Gamma-, Normal- und Rechts-Gumbel-Modellen;

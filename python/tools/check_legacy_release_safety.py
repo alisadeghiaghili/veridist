@@ -25,10 +25,15 @@ _SECRET_EXPRESSION = re.compile(r"(?i)\bsecrets\s*(?:\.|\[)")
 _APPROVED_ACTIONS = frozenset({"actions/checkout@v4", "actions/setup-python@v5"})
 _APPROVED_RUN_SHA256 = frozenset(
     {
+        # legacy-scope: changed-path classification
         "b3a953c025bc5de29e8d6e6f640dc51c2a8352f88ceb72c11df70dfa4627c33e",
-        "8d9b8aa7a497a8a5be0112e49ddebd3a4031ca70f67a37eb7beb420615233423",
-        "1a4b784d5261462dc46d2b14ac1b29e8c8988d7c066818b091e72c00490ad799",
-        "92423a744a3db8b5dd9d22b9861c50faa7b2122583bdb19172bb4a8bfa6ff93d",
+        # legacy-test: install dependencies (runs inside legacy/)
+        "7311dff33fad9fc77cc0e83b120ecd57bfd931e060bdf1365c194e1ea52e504b",
+        # legacy-test: flake8 lint (runs inside legacy/)
+        "c909538b748bee020433247ffb6ae5cf377b30f04025b594a6deb11a955c6731",
+        # legacy-test: pytest (runs inside legacy/)
+        "b4203fbb079bbcb70ebd363d485a70c8833ca5c78ea1188e1c2f7fa7a948016d",
+        # legacy-gate: aggregate result enforcement
         "6c3aed6819e5a743ca17c67aff7946dfb82018f71a9abed003a37d81e4df67fb",
     }
 )

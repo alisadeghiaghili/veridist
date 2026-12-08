@@ -1,12 +1,13 @@
 # Contributing to veridist
 
 veridist lives under [`python/`](python/) in this repository. All of the
-guidance below is about that package. The repository root also still carries
-the legacy `distfit_pro` project (the root `pyproject.toml`, `distfit_pro/`,
-`tests/`, `examples/` and `docs/source` / `docs/user_guide` / `docs/api`); that package is legacy
-and is **not accepting changes**. If you are not sure which tree you are in,
-check whether your working directory is `python/` — if it is not, you are
-probably looking at the legacy package.
+guidance below is about that package. The repository root no longer packages
+anything: the frozen legacy `distfit_pro` project (its `pyproject.toml`,
+`distfit_pro/`, `tests/`, `examples/` and `docs/` tree) lives under
+[`legacy/`](legacy/); that package is archived and is **not accepting
+changes**. If you are not sure which tree you are in, check whether your
+working directory is `python/` — if it is not, you are probably looking at
+the legacy package.
 
 ## Repository layout
 
@@ -21,6 +22,7 @@ python/
   KNOWN_LIMITS*.md       # the current release boundary, in en/fa/de
   README*.md             # the package README, in en/fa/de
 docs/                   # capability guides (en/fa/de) and the citation guide
+legacy/                 # frozen distfit-pro 1.0.0 archive: code, tests, examples, docs
 ```
 
 The package changelog is [`python/CHANGELOG.md`](python/CHANGELOG.md).
