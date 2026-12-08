@@ -2,7 +2,10 @@
 
 ## Supported versions
 
-`veridist` 0.9.x is the supported public release line.
+`veridist` 2.2.x is the supported public release line; the current release is
+2.2.1. Fixes are published as patch releases on the 2.2.x line. The frozen
+legacy `distfit-pro` package under `legacy/` (repository root packaging is
+retired) is not a supported release line and receives no security fixes.
 
 ## Reporting a vulnerability
 
