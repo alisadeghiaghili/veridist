@@ -285,18 +285,33 @@ class SQLiteCheckpointStore:
 
         return self._path
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, *, read_only: bool = False) -> sqlite3.Connection:
         connection: sqlite3.Connection | None = None
         try:
-            connection = sqlite3.connect(
-                self._path,
-                timeout=self._timeout,
-                isolation_level=None,
-            )
+            if read_only:
+                # ``mode=rw`` makes SQLite refuse to create the database: a read
+                # path can never leave an empty file behind when the file is
+                # missing (including one removed after the existence check).
+                connection = sqlite3.connect(
+                    self._path.absolute().as_uri() + "?mode=rw",
+                    timeout=self._timeout,
+                    isolation_level=None,
+                    uri=True,
+                )
+            else:
+                connection = sqlite3.connect(
+                    self._path,
+                    timeout=self._timeout,
+                    isolation_level=None,
+                )
             return connection
         except (OSError, sqlite3.Error) as error:
             if connection is not None:
                 connection.close()
+            if read_only and not self._path.exists():
+                # The file was absent when the read-only open ran: there is no
+                # store to read, exactly as when the existence check saw it first.
+                raise EngineContractError(FailureCode.CHECKPOINT_NOT_FOUND) from None
             context = _sqlite_error_context(error) if isinstance(error, sqlite3.Error) else {}
             raise EngineContractError(FailureCode.CHECKPOINT_STORAGE_FAILED, context) from None
 
@@ -308,9 +323,10 @@ class SQLiteCheckpointStore:
         stays deletable on Windows). ``PRAGMA synchronous = FULL`` is set only
         on write paths, where it governs fsync behaviour at commit; a read has
         nothing to make durable. It is issued before any transaction begins.
+        Read paths open ``mode=rw`` so a missing database is refused, not created.
         """
 
-        connection = self._connect()
+        connection = self._connect(read_only=not write)
         try:
             if write:
                 connection.execute("PRAGMA synchronous = FULL")

@@ -120,6 +120,45 @@ class SQLiteCheckpointStoreContractTests(unittest.TestCase):
                 store.read()
             self.assertIs(unsupported.exception.code, FailureCode.CHECKPOINT_FORMAT_UNSUPPORTED)
 
+    def test_ckpt_sql04_a_read_never_creates_the_database_file(self) -> None:
+        # The read paths open with mode=rw: a missing database is CHECKPOINT_NOT_FOUND
+        # and the path is left absent — no empty file is created behind the read.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "checkpoint.sqlite3"
+            with self.assertRaises(EngineContractError) as missing:
+                SQLiteCheckpointStore(path).read()
+            self.assertIs(missing.exception.code, FailureCode.CHECKPOINT_NOT_FOUND)
+            self.assertFalse(path.exists())
+
+            # The race: the existence check believes the file is there, but it is
+            # removed before the open. The read-only open refuses to create it and
+            # the missing-file contract still holds.
+            seen = {"calls": 0}
+
+            def stale_exists(self: Path) -> bool:
+                seen["calls"] += 1
+                return seen["calls"] == 1  # only the first check believes the file
+
+            with patch.object(Path, "exists", stale_exists):
+                with self.assertRaises(EngineContractError) as raced:
+                    SQLiteCheckpointStore(path).read()
+            self.assertIs(raced.exception.code, FailureCode.CHECKPOINT_NOT_FOUND)
+            self.assertFalse(path.exists())
+
+    def test_ckpt_sql04_a_write_open_failure_is_a_storage_failure(self) -> None:
+        # The write paths keep the plain open (creation depends on it); its
+        # failures stay CHECKPOINT_STORAGE_FAILED, never CHECKPOINT_NOT_FOUND.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            as_directory = root / "a-directory.sqlite3"
+            as_directory.mkdir()
+            with self.assertRaises(EngineContractError) as blocked:
+                SQLiteCheckpointStore(as_directory).compare_and_swap(
+                    0, next_record(initial_record())
+                )
+            self.assertIs(blocked.exception.code, FailureCode.CHECKPOINT_STORAGE_FAILED)
+            self.assertTrue(as_directory.is_dir())
+
     def test_ckpt_sql04_rejects_invalid_storage_shape_and_checksum(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "checkpoint.sqlite3"
@@ -317,8 +356,10 @@ class SQLiteCheckpointStoreContractTests(unittest.TestCase):
             def close(self) -> None:
                 self._real.close()
 
-        def failing_connect(self: SQLiteCheckpointStore) -> FailingConnection:
-            return FailingConnection(original_connect(self))
+        def failing_connect(
+            self: SQLiteCheckpointStore, *, read_only: bool = False
+        ) -> FailingConnection:
+            return FailingConnection(original_connect(self, read_only=read_only))
 
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "checkpoint.sqlite3"
