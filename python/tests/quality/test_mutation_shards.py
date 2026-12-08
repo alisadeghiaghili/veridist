@@ -366,6 +366,8 @@ class ShardWorkflowTests(unittest.TestCase):
             "mutation-shard-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}",
         )
         self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/mutation-shard")
+        # The raw evidence must outlive the shortest default retention window.
+        self.assertEqual(upload["with"]["retention-days"], 90)
         run = steps["Run the fail-closed mutation shard"]["run"]
         self.assertIn('bundle="$RUNNER_TEMP/mutation-shard"', run)
         for fragment in (
@@ -401,6 +403,9 @@ class ShardWorkflowTests(unittest.TestCase):
         self.assertIn("tools/merge_mutation_evidence.py", merge)
         self.assertIn('--shards-root "$RUNNER_TEMP/mutation-shards"', merge)
         self.assertEqual(download["with"]["path"], "${{ runner.temp }}/mutation-shards")
+        retain = steps["Retain the merged mutation summary"]
+        self.assertEqual(retain["if"], "always()")
+        self.assertEqual(retain["with"]["retention-days"], 90)
 
     def test_the_gate_fails_closed_before_it_looks_at_any_artifact(self) -> None:
         first = self.jobs["mutation-gate"]["steps"][0]

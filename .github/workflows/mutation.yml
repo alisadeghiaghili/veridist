@@ -142,6 +142,7 @@ jobs:
         with:
           name: mutation-shard-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: warn
+          retention-days: 90
           path: ${{ runner.temp }}/mutation-shard
 
   mutation-gate:
@@ -198,4 +199,5 @@ jobs:
         with:
           name: mutation-merged-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: ignore
+          retention-days: 90
           path: ${{ runner.temp }}/mutation-merged.json
