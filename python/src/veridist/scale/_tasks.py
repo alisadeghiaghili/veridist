@@ -76,12 +76,20 @@ class Job(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class FoldJob:
-    """Fold a partition into the mergeable state of ``state_type``."""
+    """Fold a partition into the mergeable state of ``state_type``.
+
+    ``rows_read`` is an optional one-element list sink handed to every fold: the rows a
+    source yielded before a state refusal are added to it, so a one-pass fit over a
+    source that can be read only once can still report how far it got.
+    """
 
     state_type: type[MergeableState[Any]]
+    rows_read: list[int] | None = None
 
     def run(self, source: BatchReader, partition: Partition, max_rows: int) -> bytes:
-        return fold_partition(source, partition, self.state_type, max_rows=max_rows).to_bytes()
+        return fold_partition(
+            source, partition, self.state_type, max_rows=max_rows, rows_read=self.rows_read
+        ).to_bytes()
 
     def restore(self, data: bytes) -> MergeableState[Any]:
         return self.state_type.from_bytes(data)

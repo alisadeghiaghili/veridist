@@ -59,7 +59,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Final, Protocol, TypeVar, runtime_checkable
 
-from veridist.scale._errors import ScaleSourceError, ScaleSourceErrorCode
+from veridist.scale._errors import ScaleSourceError, ScaleSourceErrorCode, ScaleStateError
 from veridist.scale._kernels import numpy_module
 from veridist.scale._state import MergeableState
 
@@ -440,12 +440,26 @@ def fold_partition(
     state_type: type[StateT],
     *,
     max_rows: int = DEFAULT_MAX_ROWS,
+    rows_read: list[int] | None = None,
 ) -> StateT:
-    """The state of one partition: ``state_type.empty()`` updated with every batch of it."""
+    """The state of one partition: ``state_type.empty()`` updated with every batch of it.
+
+    ``rows_read`` is an optional one-element list sink: when it is given, the number of
+    rows the source yielded before a state refusal is added to it, so a caller that
+    cannot read the source again can still report how far the fold got. As always, a
+    refused batch raises and no partial state is returned.
+    """
 
     state = state_type.empty()
-    for batch in source.batches(partition, max_rows=max_rows):
-        state = state.update(batch)
+    rows = 0
+    try:
+        for batch in source.batches(partition, max_rows=max_rows):
+            rows += int(batch.shape[0])
+            state = state.update(batch)
+    except ScaleStateError:
+        if rows_read is not None:
+            rows_read[0] += rows
+        raise
     return state
 
 

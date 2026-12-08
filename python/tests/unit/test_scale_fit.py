@@ -58,6 +58,7 @@ from veridist.scale._one_pass import (
 from veridist.scale._polars import PolarsSource
 from veridist.scale._sources import (
     DEFAULT_MAX_ROWS,
+    FingerprintLevel,
     NumpySource,
     Partition,
     fold,
@@ -75,6 +76,32 @@ STATE = {
     FamilyId.GAMMA: GammaState,
     FamilyId.LOGNORMAL: LognormalState,
 }
+
+
+class UnknownRowsSource:
+    """A minimal source whose partitions declare no row count.
+
+    ``single_use`` mirrors what a stream-backed Arrow source declares; ``batch_calls``
+    records every read the fit makes of the source, so a test can tell a counted
+    metadata refusal from a re-read one.
+    """
+
+    def __init__(self, parts: list[np.ndarray], *, single_use: bool = False) -> None:
+        self.parts = parts
+        self.single_use = single_use
+        self.batch_calls = 0
+
+    def partitions(self) -> tuple[Partition, ...]:
+        return tuple(
+            Partition(f"p{i}", i, None, None, FingerprintLevel.NONE)
+            for i in range(len(self.parts))
+        )
+
+    def batches(self, partition: Partition, *, max_rows: int = DEFAULT_MAX_ROWS) -> Iterator[Any]:
+        self.batch_calls += 1
+        part = self.parts[partition.ordinal]
+        for start in range(0, len(part), max_rows):
+            yield part[start : start + max_rows]
 
 
 class ResultTests(unittest.TestCase):
@@ -360,6 +387,37 @@ class FailureTests(unittest.TestCase):
             result.fit, LognormalFitFailure(LognormalFitFailureCode.INVALID_SUPPORT, 4, 4, 0)
         )
 
+    def test_a_single_use_source_reports_the_rows_its_fold_yielded(self) -> None:
+        # A stream-backed source cannot be read again to count its rows: the refusal
+        # reports how far the fold got instead of failing with SOURCE_CONSUMED.
+        source = UnknownRowsSource([np.array([1.0, -2.0, 3.0])], single_use=True)
+        result = fit(source, "gamma")
+        self.assertEqual(
+            result.fit, GammaFitFailure(GammaFitFailureCode.INVALID_SUPPORT, 3, 3, 0)
+        )
+        self.assertEqual(result.scale.row_count, 3)
+        self.assertEqual(source.batch_calls, 1)
+
+    def test_a_re_readable_source_with_unknown_rows_is_read_again_to_count(self) -> None:
+        source = UnknownRowsSource([np.array([2.0, -3.0]), np.array([4.0])])
+        result = fit(source, "gamma")
+        self.assertEqual(
+            result.fit, GammaFitFailure(GammaFitFailureCode.INVALID_SUPPORT, 3, 3, 0)
+        )
+        self.assertEqual(result.scale.row_count, 3)
+        # One fold pass (refused in the first batch) plus one counting pass.
+        self.assertEqual(source.batch_calls, 3)
+
+    def test_declared_partition_rows_are_counted_without_reading_again(self) -> None:
+        source = ListSource([np.array([-1.0, 2.0]), np.array([3.0])])
+        result = fit(source, "gamma", max_rows=1)
+        self.assertEqual(
+            result.fit, GammaFitFailure(GammaFitFailureCode.INVALID_SUPPORT, 3, 3, 0)
+        )
+        self.assertEqual(result.scale.row_count, 3)
+        # The metadata states the total: the source is read once, by the fold.
+        self.assertEqual(len(source.batch_calls), 1)
+
     def test_negative_times_are_refused_for_the_exponential_not_reported(self) -> None:
         with self.assertRaises(ScaleStateError) as caught:
             fit(NumpySource(np.array([1.0, -2.0])), "exponential")
@@ -392,12 +450,15 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, ScaleSourceErrorCode.NULL_VALUE)
 
     def test_a_refusal_in_the_counting_pass_propagates(self) -> None:
-        class Flaky(ListSource):
+        # The counting pass only happens for a source that can be read again and whose
+        # partitions declare no row count; a refusal there is never masked by the
+        # INVALID_SUPPORT failure.
+        class Flaky(UnknownRowsSource):
             def batches(
                 self, partition: Partition, *, max_rows: int = DEFAULT_MAX_ROWS
             ) -> Iterator[Any]:
                 yield from super().batches(partition, max_rows=max_rows)
-                if len(self.batch_calls) > 1:
+                if self.batch_calls > 1:
                     raise ScaleSourceError(ScaleSourceErrorCode.SOURCE_UNREADABLE)
 
         with self.assertRaises(ScaleSourceError) as caught:

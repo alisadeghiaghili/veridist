@@ -40,7 +40,11 @@ refusal of the value policy (:class:`~veridist.scale._errors.ScaleSourceError`) 
 state (:class:`~veridist.scale._errors.ScaleStateError`) are raised, never turned into a
 fit failure, with one exception that mirrors the in-memory fit: for ``gamma``,
 ``lognormal`` and ``weibull_min`` a value that is not strictly positive is the failure
-``INVALID_SUPPORT``, reported with the number of rows the source holds.
+``INVALID_SUPPORT``, reported with the number of rows the source holds. The count is the
+exact total the partition metadata states when every partition declares its row count;
+otherwise it is read back from a source that can be read again; a source that can be
+read only once and declares no row count reports the rows the fold had yielded when it
+refused, because such a source cannot be read again to count it.
 
 Checkpoint. ``checkpoint=`` (a path, or a ``SQLitePartitionStore`` of
 :mod:`veridist.scale._partition_store`) keeps the exact state of every partition, and the
@@ -251,6 +255,17 @@ def _count_rows(source: Source, partitions: tuple[Partition, ...], max_rows: int
     )
 
 
+def _known_rows(partitions: tuple[Partition, ...]) -> int | None:
+    """The exact row total the partition metadata states, or ``None`` when any hides it."""
+
+    total = 0
+    for partition in partitions:
+        if partition.rows is None:
+            return None
+        total += partition.rows
+    return total
+
+
 def _partition_record(partition: Partition) -> ScalePartitionProvenance:
     return ScalePartitionProvenance(
         partition.id,
@@ -435,15 +450,28 @@ def fit(
             request, spec.id, source, bound, partitions, schema, multi_pass=False
         )
     engine = PassEngine(resolved, bound, opened)
+    rows_read: list[int] | None = None
+    job = FoldJob(plan.state_type)
+    if is_single_use(source):
+        # A source that can be read only once cannot be read again to count its rows
+        # after a refusal; the fold reports how far it got through this sink instead.
+        rows_read = [0]
+        job = FoldJob(plan.state_type, rows_read)
     try:
         with engine:
-            state = engine.run(source, partitions, FoldJob(plan.state_type))
+            state = engine.run(source, partitions, job)
     except ScaleStateError as error:
         if error.code is not ScaleStateErrorCode.VALUE_OUT_OF_SUPPORT or (
             plan.invalid_support is None
         ):
             raise
-        rows = _count_rows(source, partitions, bound)
+        rows = _known_rows(partitions)
+        if rows is None:
+            rows = (
+                rows_read[0]
+                if rows_read is not None
+                else _count_rows(source, partitions, bound)
+            )
         return ScaleFitResult(
             plan.invalid_support(rows),
             _provenance(
