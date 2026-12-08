@@ -344,7 +344,7 @@ class FailureTests(unittest.TestCase):
         )
         self.assertEqual(
             fit(same, "lognormal").fit,
-            LognormalFitFailure(LognormalFitFailureCode.OPTIMIZER_EXHAUSTED, 6, 6, 0),
+            LognormalFitFailure(LognormalFitFailureCode.DEGENERATE_SAMPLE, 6, 6, 0),
         )
         self.assertEqual(
             fit(NumpySource(np.zeros(4)), "exponential").fit,

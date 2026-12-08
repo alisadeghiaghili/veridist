@@ -250,7 +250,7 @@ def fit_normal_state(state: NormalState) -> NormalFit:
 
 
 def fit_lognormal_state(state: LognormalState) -> LognormalFit:
-    """The lognormal fit of a folded state; identical logarithms are ``OPTIMIZER_EXHAUSTED``."""
+    """The lognormal fit of a folded state; identical logarithms are ``DEGENERATE_SAMPLE``."""
 
     count = state.count
 
@@ -267,7 +267,7 @@ def fit_lognormal_state(state: LognormalState) -> LognormalFit:
     )
     centered = statistics.centered_sum_of_squares_log_x.exact
     if centered == 0:
-        return failure(LognormalFitFailureCode.OPTIMIZER_EXHAUSTED)
+        return failure(LognormalFitFailureCode.DEGENERATE_SAMPLE)
     try:
         mu_log = statistics.mean_log_x.rounded
         sigma_log = rounded_sqrt(centered / count)
