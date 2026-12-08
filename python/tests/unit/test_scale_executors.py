@@ -356,6 +356,23 @@ class ModeTests(NoLeaksTestCase):
         )
         self.assertEqual(merged, ExponentialState.empty())
 
+    def test_a_parallel_pass_without_a_parallel_executor_is_a_typed_error(self) -> None:
+        # The guard is an invariant no valid engine reaches (a parallel kind implies a
+        # thread or process executor), so the mode is forced to a parallel kind while
+        # the engine holds no executor at all.
+        source = PartSource(parts(4))
+        engine = PassEngine(None, 10)
+        with (
+            cores(16),
+            mock.patch.object(PassEngine, "_mode", return_value=(ExecutorKind.THREADS, 4, None)),
+            self.assertRaisesRegex(
+                TypeError, "^a parallel pass requires a thread or process executor$"
+            ),
+            engine,
+        ):
+            engine.run(source, source.partitions(), JOB)
+        self.assertEqual(source.reads, [])
+
     def test_a_serial_request_is_never_a_downgrade(self) -> None:
         source = PartSource(parts(1), obstacle=DowngradeReason.ENGINE_MANAGED)
         engine, _ = self.run_pass(SerialExecutor(), source)

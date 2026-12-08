@@ -163,7 +163,7 @@ class DuckDBInputTests(unittest.TestCase):
             ):
                 DuckDBSource(relation, column)  # type: ignore[arg-type]
 
-    def test_a_statement_that_returns_no_rows_is_a_programmer_error(self) -> None:
+    def test_a_string_that_is_not_exactly_one_query_is_a_programmer_error(self) -> None:
         self.connection.sql("create table kept(a double)")
         refused = [
             "create table t(a double)",
@@ -176,6 +176,8 @@ class DuckDBInputTests(unittest.TestCase):
             "",
             "-- only a comment",
             "select 1.5::double as a; create table t(a double)",
+            "create table t(a double); select 1.5::double as a",
+            "set threads = 1; select a from no_such_table",
         ]
         for statement in refused:
             with (
@@ -183,7 +185,9 @@ class DuckDBInputTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "^sql must be a query that returns rows$"),
             ):
                 DuckDBSource((self.connection, statement), "a")
-        # A refused statement is refused before it runs, so nothing changed.
+        # A refused string is refused before any of its statements runs, so nothing
+        # changed: no table was created, dropped or written, not even by the leading
+        # statements of a multi-statement string.
         self.assertEqual(self.connection.sql("select count(*) from kept").fetchall(), [(0,)])
         self.assertEqual(self.connection.sql("show tables").fetchall(), [("kept",)])
 
@@ -196,7 +200,6 @@ class DuckDBInputTests(unittest.TestCase):
             "from t": [1.5, 2.5],
             "select * from (values (1.5::double), (2.5::double)) as v(a)": [1.5, 2.5],
             "select a from t where false": [],
-            "set threads = 1; select a from t": [1.5, 2.5],
         }
         for query, expected in queries.items():
             with self.subTest(sql=query):

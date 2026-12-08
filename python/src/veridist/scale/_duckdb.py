@@ -7,9 +7,11 @@ installs both.
 
 :class:`DuckDBSource` reads one column of a DuckDB relation, or of the result of a
 query given as a ``(connection, sql)`` pair (the pair is turned into a relation
-with ``connection.sql(sql)``, so the statement must be a query that returns rows;
-anything else, a ``CREATE``, ``INSERT``, ``SET`` and the like, is a programmer error
-and is refused before it runs). It is one partition. Its fingerprint level is
+with ``connection.sql(sql)``, which runs every statement of the string, so the
+string must hold exactly one statement and that statement must be a query that
+returns rows; anything else, a ``CREATE``, ``INSERT``, ``SET``, a second statement
+and the like, is a programmer error and is refused before it runs). It is one
+partition. Its fingerprint level is
 ``NONE``: a query can read anything, and a result is not a stored object whose
 identity can be recognised again without running it, so the partition is *not
 resumable* and any later resume must refuse it.
@@ -82,20 +84,23 @@ def _quoted(name: str) -> str:
 
 
 def _returns_rows(duckdb: Any, connection: Any, sql: str) -> bool:
-    """Whether the last statement of ``sql`` produces a result set and nothing else.
+    """Whether ``sql`` is exactly one statement and that statement produces a result set.
 
-    DuckDB 1.x makes ``connection.sql`` return ``None`` for a statement without a
-    result set, and DuckDB 2.0 returns a relation with a ``Count`` or ``Success``
-    column instead, so the relation cannot tell a query from a ``CREATE``, ``INSERT``
-    or ``SET``. The parsed statement can, on every supported version: a query
-    expects exactly a result set, whereas a statement that changes rows or nothing
-    (an ``INSERT ... RETURNING`` included) does not. Deciding before the statement
-    runs also means a refused statement never changes the database. An empty
-    string, or one holding only comments, has no statement and no rows.
+    ``connection.sql`` runs every statement of the string, so the guard cannot look
+    at the last statement alone: ``CREATE TABLE ...; SELECT ...`` would run the
+    ``CREATE`` and change the database before the query is answered. DuckDB 1.x makes
+    ``connection.sql`` return ``None`` for a statement without a result set, and
+    DuckDB 2.0 returns a relation with a ``Count`` or ``Success`` column instead, so
+    the relation cannot tell a query from a ``CREATE``, ``INSERT`` or ``SET``. The
+    parsed statements can, on every supported version: a query expects exactly a
+    result set, whereas a statement that changes rows or nothing (an ``INSERT ...
+    RETURNING`` included) does not. Deciding before the statements run also means a
+    refused string never changes the database. An empty string, or one holding only
+    comments, has no statement and no rows.
     """
 
     statements = connection.extract_statements(sql)
-    return bool(statements) and statements[-1].expected_result_type == [
+    return len(statements) == 1 and statements[0].expected_result_type == [
         duckdb.ExpectedResultType.QUERY_RESULT
     ]
 

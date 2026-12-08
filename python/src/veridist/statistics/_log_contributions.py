@@ -188,7 +188,8 @@ class ContributionEvaluator:
         for index, outcome in self._finish(pending):
             outcomes[index] = outcome
         settled = [outcome for outcome in outcomes if outcome is not None]
-        assert len(settled) == len(observations)
+        if len(settled) != len(observations):
+            raise RuntimeError("every observation must settle to one outcome")
         return settled
 
     def _density(self, point: float) -> float | LogDensityErrorCode:

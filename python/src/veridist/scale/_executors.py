@@ -415,7 +415,8 @@ class PassEngine:
                 for task in tasks:
                     accept(run_partition_task(task))
             else:
-                assert isinstance(self._executor, ThreadExecutor | ProcessExecutor)
+                if not isinstance(self._executor, ThreadExecutor | ProcessExecutor):
+                    raise TypeError("a parallel pass requires a thread or process executor")
                 self._in_parallel(self._executor, workers, reader, tasks, accept)
         finally:
             self._record_pass((kind, workers, reason), len(partitions), retried)
