@@ -30,6 +30,7 @@ from unittest.mock import patch
 import numpy as np
 import pyarrow.parquet as pq
 
+from tests.scale.evidence_head import head as _head
 from veridist.families.registry import FAMILY_REGISTRY, FamilyId
 from veridist.scale import _gof as scale_gof
 from veridist.scale import _planner, _profile_intervals, _profile_math
@@ -52,10 +53,6 @@ def _load(name: str, path: Path) -> Any:
 
 CHECKER = _load("scale_engine_checker", CHECKER_PATH)
 RUNNER = _load("scale_engine_runner", RUNNER_PATH)
-
-
-def _head() -> str:
-    return subprocess.check_output(["git", "-C", str(REPO), "rev-parse", "HEAD"], text=True).strip()
 
 
 def _seal(value: dict[str, Any]) -> None:
