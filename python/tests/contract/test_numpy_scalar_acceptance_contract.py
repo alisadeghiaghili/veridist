@@ -9,7 +9,7 @@ import numpy as np
 
 from veridist.domain import ExactLifetime, ExactValue, RightCensoredLifetime, RightCensoredValue
 from veridist.families.registry import FamilyId
-from veridist.families.weibull import WeibullFitFailure, fit_weibull
+from veridist.families.weibull import fit_weibull
 from veridist.inference import (
     GofStatistic,
     SelectionCode,
@@ -241,9 +241,11 @@ class FitOptionAcceptanceTests(unittest.TestCase):
                 fit_weibull(self.observations, fixed_shape=bad)
         for bad in (np.float64(0.0), np.int64(-1), np.float32(np.nan), np.float64(np.inf)):
             with self.subTest(fixed_shape=repr(bad)):
-                # As for a Python float, an unusable value is a typed failure, not a raise.
-                result = fit_weibull(self.observations, fixed_shape=bad)
-                self.assertIsInstance(result, WeibullFitFailure)
+                # As for a Python float, an unusable real value is a raised
+                # ValueError (a programmer error), never a typed statistical
+                # failure result.
+                with self.assertRaises(ValueError):
+                    fit_weibull(self.observations, fixed_shape=bad)
 
     def test_frequency_weights_accept_numpy_integers(self) -> None:
         reference = fit_weibull(self.observations, frequency_weights=(1, 2, 1, 3))

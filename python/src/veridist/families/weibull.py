@@ -119,7 +119,20 @@ def fit_weibull(
     censoring: str = "right",
     truncation: object | None = None,
 ) -> WeibullFit:
-    """Fit a fixed-location Weibull-min MLE for admitted v1 observations."""
+    """Fit a fixed-location Weibull-min MLE for admitted v1 observations.
+
+    ``fixed_shape`` fixes the shape and fits only the scale; ``None`` (the
+    default) estimates the shape.  A ``fixed_shape`` that is given must be a
+    positive, finite real number: a value that is not a real number raises
+    ``TypeError``, and a real value that is not finite and positive raises
+    ``ValueError``.  Both are programmer errors raised to the caller, never
+    reported as the statistical ``OPTIMIZER_EXHAUSTED`` failure.
+
+    ``DEGENERATE_SAMPLE`` is returned when every exact time is identical (this
+    includes a single observation) and no censoring time exceeds it, since the
+    likelihood is then unbounded; the check applies only when the shape is
+    estimated, because a fixed shape keeps the likelihood bounded.
+    """
 
     values = admitted_observations(
         observations,
@@ -138,6 +151,7 @@ def fit_weibull(
         return failure(WeibullFitFailureCode.NO_OBSERVED_EVENTS)
     if not positive_support(values):
         return failure(WeibullFitFailureCode.INVALID_SUPPORT)
+    shape: float | None = None
     if fixed_shape is None:
         exact_times = tuple(value.time for value in values if type(value) is ExactLifetime)
         common_time = exact_times[0]
@@ -147,6 +161,16 @@ def fit_weibull(
             if type(value) is not ExactLifetime
         ):
             return failure(WeibullFitFailureCode.DEGENERATE_SAMPLE)
+    else:
+        # A rejected `fixed_shape` is a programmer error, so it must raise here,
+        # outside the try below whose `except` would otherwise disguise it as
+        # the statistical OPTIMIZER_EXHAUSTED failure.
+        if not is_real(fixed_shape):
+            raise TypeError("fixed_shape must be a positive real number or None")
+        fixed = float(fixed_shape)
+        if not isfinite(fixed) or fixed <= 0.0:
+            raise ValueError("fixed_shape must be finite and positive")
+        shape = fixed
 
     # Divide every time by the sample's geometric mean before optimizing, so
     # `exp(shape * log_time)` cannot overflow merely because the input times
@@ -180,7 +204,7 @@ def fit_weibull(
         return scale, likelihood
 
     try:
-        if fixed_shape is None:
+        if shape is None:
             def profile(log_shape: float) -> float:
                 return at_shape(exp(log_shape))[1]
 
@@ -192,12 +216,6 @@ def fit_weibull(
             if boundary:
                 return failure(WeibullFitFailureCode.BOUNDARY_SOLUTION)
             shape = exp(log_shape)
-        else:
-            if not is_real(fixed_shape):
-                raise TypeError("fixed_shape must be a positive real number or None")
-            shape = float(fixed_shape)
-            if not isfinite(shape) or shape <= 0.0:
-                raise ValueError("fixed_shape must be finite and positive")
         scaled_scale, scaled_likelihood = at_shape(shape)
         scale = scaled_scale * exp(mean_log)
         likelihood = scaled_likelihood - events * mean_log

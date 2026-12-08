@@ -16,6 +16,7 @@ from veridist.families._reliability import (
     admitted_observations,
     bounded_maximize,
     expand_bracket,
+    is_degenerate_sample,
     positive_support,
 )
 from veridist.families.registry import FamilyId
@@ -42,6 +43,7 @@ class LognormalFitFailureCode(StrEnum):
     NO_OBSERVED_EVENTS = "NO_OBSERVED_EVENTS"
     INVALID_SUPPORT = "INVALID_SUPPORT"
     OPTIMIZER_EXHAUSTED = "OPTIMIZER_EXHAUSTED"
+    DEGENERATE_SAMPLE = "DEGENERATE_SAMPLE"
     BOUNDARY_SOLUTION = "BOUNDARY_SOLUTION"
 
 
@@ -157,7 +159,12 @@ def fit_lognormal(
     censoring: str = "right",
     truncation: object | None = None,
 ) -> LognormalFit:
-    """Fit a Lognormal MLE for admitted v1 exact/right-censored observations."""
+    """Fit a Lognormal MLE for admitted v1 exact/right-censored observations.
+
+    ``DEGENERATE_SAMPLE`` is returned when every exact time is identical (this
+    includes a single observation) and no censoring time exceeds it, since the
+    likelihood is then unbounded.
+    """
 
     values = admitted_observations(
         observations,
@@ -176,6 +183,10 @@ def fit_lognormal(
         return failure(LognormalFitFailureCode.NO_OBSERVED_EVENTS)
     if not positive_support(values):
         return failure(LognormalFitFailureCode.INVALID_SUPPORT)
+    exact = tuple(float(value.time) for value in values if type(value) is ExactLifetime)
+    censored = tuple(float(value.time) for value in values if type(value) is not ExactLifetime)
+    if is_degenerate_sample(exact, censored):
+        return failure(LognormalFitFailureCode.DEGENERATE_SAMPLE)
     exact_logs = tuple(log(value.time) for value in values if type(value) is ExactLifetime)
     try:
         if events == count:
