@@ -62,11 +62,26 @@ MAX_ELEMENT_UNITS: Final = ((1 << 53) - 1) << 2045
 """The largest absolute value of one finite float64 in canonical units."""
 
 DEFAULT_BLOCK_SIZE: Final = 1 << 15
+"""Values folded into the lanes at a time unless the caller lowers the bound."""
+
 MAX_BLOCK_SIZE: Final = 1 << 26
+"""The largest block: with at most ``2**26`` values every partial sum of a block's
+high and low lanes stays below ``2**53``, so the float64 bincount sums are exact."""
+
 DEFAULT_CARRY_INTERVAL: Final = 1 << 34
+"""Value-equivalents between carry normalisations by default."""
+
 MAX_CARRY_INTERVAL: Final = (1 << 36) - 1
+"""The largest carry interval: a ``low`` lane entry then stays below ``2**63``
+(``2**36`` value-equivalents of at most ``2**27 - 1`` each)."""
+
 DEFAULT_LANE_CAPACITY: Final = 1 << 36
+"""Value-equivalents in the lanes before they are folded into the Python-integer
+spill by default."""
+
 MAX_LANE_CAPACITY: Final = 1 << 36
+"""The largest lane capacity: a ``high`` lane entry then stays below ``2**63``
+(``2**36`` value-equivalents of at most ``2**26 + 1`` each)."""
 
 _LOW_MASK: Final = (1 << LOW_BITS) - 1
 _FRACTION_MASK: Final = (1 << 52) - 1
@@ -75,7 +90,10 @@ _NON_FINITE_EXPONENT: Final = 0x7FF
 _UNITS_DENOMINATOR: Final = 1 << UNITS_EXPONENT
 
 STATE_TAG: Final = "scale.exact_sum"
+"""The state tag of the canonical frame of :meth:`ExactSum.to_bytes`."""
+
 SCHEMA_VERSION: Final = 1
+"""The schema version of the canonical frame; bytes of another version are refused."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +109,13 @@ class AccumulatorLimits:
     lane_capacity: int = DEFAULT_LANE_CAPACITY
 
     def __post_init__(self) -> None:
+        """Guard the limits: three built-in integers within their shipped bounds.
+
+        ``TypeError`` for a value that is not a built-in integer; ``ValueError`` when
+        ``block_size`` is outside ``1 .. 2**26``, when ``carry_interval`` does not
+        exceed ``block_size`` or passes ``2**36 - 1``, or when ``lane_capacity`` is
+        outside ``block_size .. 2**36``.
+        """
         for value in (self.block_size, self.carry_interval, self.lane_capacity):
             if type(value) is not int:
                 raise TypeError("accumulator limits must be built-in integers")
@@ -110,6 +135,16 @@ def units_to_float(units: int) -> float:
 
     Python's integer true division is correctly rounded. A result that is not
     finite after rounding is ``TOTAL_NOT_REPRESENTABLE``.
+
+    Example::
+
+        >>> from veridist.scale._accumulator import units_to_float
+        >>> units_to_float(3 * 2**1074)
+        3.0
+        >>> units_to_float(1 << 2098)  # beyond the largest finite binary64
+        Traceback (most recent call last):
+            ...
+        veridist.scale._errors.ScaleStateError: TOTAL_NOT_REPRESENTABLE
     """
 
     try:
@@ -119,17 +154,46 @@ def units_to_float(units: int) -> float:
 
 
 def units_to_fraction(units: int) -> Fraction:
-    """The exact value of ``units * 2**-1074``."""
+    """The exact value of ``units * 2**-1074`` as a ``Fraction`` (no rounding).
+
+    Example::
+
+        >>> from veridist.scale._accumulator import units_to_fraction
+        >>> units_to_fraction(3 * 2**1074)
+        Fraction(3, 1)
+    """
 
     return Fraction(units, _UNITS_DENOMINATOR)
 
 
 class ExactSum:
-    """The exact sum of finite float64 values, mergeable and canonically serializable."""
+    """The exact sum of finite float64 values, mergeable and canonically serializable.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale._accumulator import ExactSum
+        >>> a = ExactSum()
+        >>> a.update(np.array([0.5, 0.25]))
+        >>> b = ExactSum()
+        >>> b.update(np.array([0.125]))
+        >>> a.merge(b).total()  # one rounding of the exact sum 0.875
+        0.875
+        >>> a.merge(b) == b.merge(a)  # merge is commutative
+        True
+        >>> ExactSum.from_bytes(a.to_bytes()) == a  # canonical bytes round-trip
+        True
+    """
 
     __slots__ = ("_count", "_high", "_lane_load", "_limits", "_low", "_spill", "_unnormalised")
 
     def __init__(self, limits: AccumulatorLimits = DEFAULT_LIMITS) -> None:
+        """An empty accumulator: count 0, every lane and the spill zero.
+
+        :param limits: the block, carry and lane bounds; two accumulators merge only
+            when their limits are equal.
+        :raises TypeError: unless ``limits`` is an :class:`AccumulatorLimits`.
+        """
         if type(limits) is not AccumulatorLimits:
             raise TypeError("limits must be AccumulatorLimits")
         np = numpy_module()
@@ -149,6 +213,7 @@ class ExactSum:
 
     @property
     def limits(self) -> AccumulatorLimits:
+        """The block, carry and lane bounds this accumulator was built with."""
         return self._limits
 
     def copy(self) -> Self:
@@ -172,6 +237,18 @@ class ExactSum:
         ``ScaleStateError`` with ``NON_FINITE_VALUE`` for NaN or an infinity and
         with ``OBSERVATION_LIMIT_EXCEEDED`` when the count would pass
         ``2**64 - 1``. A refused batch leaves the accumulator unchanged.
+
+        Example::
+
+            >>> import numpy as np
+            >>> from veridist.scale._accumulator import ExactSum
+            >>> total = ExactSum()
+            >>> total.update(np.array([float("nan")]))
+            Traceback (most recent call last):
+                ...
+            veridist.scale._errors.ScaleStateError: NON_FINITE_VALUE
+            >>> total.count  # the refused batch left the accumulator unchanged
+            0
         """
 
         array = float64_batch(values)
@@ -298,11 +375,32 @@ class ExactSum:
         (never ``-0.0``). A total that rounds beyond the largest finite value is
         ``ScaleStateError`` with ``TOTAL_NOT_REPRESENTABLE``; the accumulator stays
         valid and keeps its exact total.
+
+        Example::
+
+            >>> import numpy as np
+            >>> from veridist.scale._accumulator import ExactSum
+            >>> total = ExactSum()
+            >>> total.update(np.array([1e16, 1.0, -1e16]))
+            >>> total.total()  # the exact sum is 1.0, rounded once
+            1.0
+            >>> naive = 0.0
+            >>> for value in (1e16, 1.0, -1e16):
+            ...     naive += value
+            >>> naive  # term-by-term binary64 addition loses the 1.0 entirely
+            0.0
         """
 
         return units_to_float(self.total_units())
 
     def __eq__(self, other: object) -> bool:
+        """State equality: the same observation count and the same exact total.
+
+        Two accumulators are equal when they hold the same number of values summing
+        to the same integer, whatever their history or their limits (a comparison of
+        the canonical value, not of the lane layout). ``NotImplemented`` for any
+        other type.
+        """
         if not isinstance(other, ExactSum):
             return NotImplemented
         return self._count == other._count and self.total_units() == other.total_units()

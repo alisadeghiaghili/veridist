@@ -142,14 +142,40 @@ _GUMBEL_OVERFLOW_Z: Final = 700.0
 
 
 def _exponential_log_sf(time: float, parameters: Mapping[str, float]) -> float:
+    """Log-survival of the exponential family: ``-rate * time``.
+
+    Exact at ``time = 0`` (the support is closed at zero, where the survival is
+    1 and the term 0); a product below ``-max_float`` raises
+    :class:`~veridist.statistics.log_density._NumericalOverflow`, the typed
+    ``numerical_overflow`` code.
+    """
+
     return -_finite_intermediate(parameters["rate"] * time)
 
 
 def _normal_log_sf(value: float, parameters: Mapping[str, float]) -> float:
+    """Log-survival of the normal family at the exact-binary scaled difference.
+
+    ``z = (value - mu) / sigma`` is formed exactly over the integers
+    (:func:`~veridist.statistics.log_density._scaled_difference`), then the
+    stable tail :func:`veridist.families.lognormal._log_normal_sf` evaluates it;
+    accurate to about ``1e-12`` relative in its tail expansion.
+    """
+
     return _log_normal_sf(_scaled_difference(value, parameters["mu"], parameters["sigma"]))
 
 
 def _gumbel_right_log_sf(value: float, parameters: Mapping[str, float]) -> float:
+    """Log-survival of the right-Gumbel family: ``log(1 - exp(-exp(-z)))``.
+
+    ``z`` is the exact-binary scaled difference ``(value - location) / scale``.
+    With ``e = exp(-z)`` the term is ``log1p(-exp(-e))`` while ``e > 0.7``,
+    ``log(-expm1(-e))`` down to ``e = 1e-300``, and exactly ``-z`` once ``e``
+    is below that (where the survival's complement is beyond binary64 but the
+    term stays finite); ``z`` below ``-700`` gives exactly ``0.0`` because
+    ``exp(-z)`` overflows and the survival is exactly 1.
+    """
+
     z = _scaled_difference(value, parameters["location"], parameters["scale"])
     if z < -_GUMBEL_OVERFLOW_Z:
         # exp(-z) overflows, so exp(-exp(-z)) is 0 and the survival is exactly 1.
@@ -163,6 +189,16 @@ def _gumbel_right_log_sf(value: float, parameters: Mapping[str, float]) -> float
 
 
 def _weibull_log_sf(time: float, parameters: Mapping[str, float]) -> float:
+    """Log-survival of the Weibull-minimum family: ``-(time/scale)**shape``.
+
+    Evaluated as ``-exp(shape * log(time/scale))`` with the ratio's logarithm
+    from :func:`~veridist.statistics.log_density._log_ratio` (exact-binary near
+    1, exponent-split elsewhere), so the error is about ``|term| * |shape *
+    log(time/scale)| * eps``.  An exponent above ``log(max_float)`` — a term
+    below ``-max_float`` — raises
+    :class:`~veridist.statistics.log_density._NumericalOverflow`.
+    """
+
     exponent = _finite_intermediate(parameters["shape"] * _log_ratio(time, parameters["scale"]))
     if exponent > _LOG_MAX_FLOAT:
         raise _NumericalOverflow
@@ -170,6 +206,16 @@ def _weibull_log_sf(time: float, parameters: Mapping[str, float]) -> float:
 
 
 def _lognormal_log_sf(time: float, parameters: Mapping[str, float]) -> float:
+    """Log-survival of the lognormal family at ``z = (log(t) - mu_log) / sigma_log``.
+
+    ``z`` is recomputed in bounded decimal precision by
+    :func:`_lognormal_z_decimal` when binary64 cancellation in ``log(t) -
+    mu_log`` would dominate (the same test as the density,
+    :func:`~veridist.statistics.log_density._lognormal_needs_decimal`); the
+    stable tail :func:`veridist.families.lognormal._log_normal_sf` is then
+    accurate to about ``1e-12`` relative.
+    """
+
     mean = parameters["mu_log"]
     sigma = parameters["sigma_log"]
     log_time = log(time)
@@ -181,7 +227,15 @@ def _lognormal_log_sf(time: float, parameters: Mapping[str, float]) -> float:
 
 
 def _lognormal_z_decimal(time: float, mean: float, sigma: float) -> float:
-    """Recompute the standardized log-time in bounded decimal precision."""
+    """Recompute the standardized log-time in bounded decimal precision.
+
+    Runs ``log(time) - mean`` over :class:`~decimal.Decimal` values converted
+    exactly from the binary64 inputs, at the precision chosen by
+    :func:`~veridist.statistics.log_density._decimal_precision`, so the
+    cancellation of two large logarithms costs no significant digits.
+
+    :raises _NumericalOverflow: when the quotient is not finite.
+    """
 
     with localcontext() as context:
         context.prec = _decimal_precision(time, mean, sigma)
@@ -190,6 +244,18 @@ def _lognormal_z_decimal(time: float, mean: float, sigma: float) -> float:
 
 
 def _gamma_log_sf(time: float, parameters: Mapping[str, float]) -> float:
+    """Log-survival of the gamma family: ``log Q(shape, time/scale)``.
+
+    From the log-domain incomplete-gamma evaluation
+    (:func:`~veridist.statistics.distributions._log_regularized_gamma_q`);
+    ``Q`` is never formed in the far tail, so a survival probability below the
+    smallest binary64 is still a finite term and no ``-inf`` can be produced.
+    Accuracy is about ``eps * max(|t/scale|, shape * |log(t/scale)|,
+    |lgamma(shape)|)``; for very large ``shape`` (roughly ``1e5`` and up, where
+    the expansions need more iterations than their budget) the term is reported
+    as ``nonfinite_log_density`` instead of being guessed.
+    """
+
     scale = parameters["scale"]
     log_ratio = _log_ratio(time, scale)
     # `_log_ratio` has already signalled `_NumericalOverflow` for a ratio that
@@ -211,7 +277,24 @@ _LOG_SURVIVAL: Final[Mapping[FamilyId, Callable[[float, Mapping[str, float]], fl
 def _evaluate_log_survival(
     family: FamilyId, parameters: Mapping[str, float], time: float
 ) -> LogDensityResult:
-    """Evaluate one right-censored term, returning typed scalar failures."""
+    """Evaluate one right-censored term, returning typed scalar failures.
+
+    The support gate (``contains``) runs first, then the family's log-survival
+    kernel.  ``OverflowError`` or :class:`_NumericalOverflow` become
+    ``numerical_overflow``; ``ValueError``/``ArithmeticError`` (a math domain
+    error such as a log of zero, or an unconverged incomplete-gamma expansion)
+    become ``nonfinite_log_density``; a ``-inf`` candidate — the true term
+    finite in exact arithmetic but below ``-max_float`` — becomes
+    ``numerical_overflow`` as well, and any other non-finite value
+    ``nonfinite_log_density``.
+
+    :param family: the family whose kernel runs.
+    :param parameters: registry-validated canonical parameters.
+    :param time: the censoring point; a point outside the family's support is
+        ``support_violation``.
+    :returns: a :class:`LogDensitySuccess` with the finite term, or a
+        :class:`LogDensityFailure` with one :class:`LogDensityErrorCode`.
+    """
 
     if not FAMILY_REGISTRY.families[family].contains(time):
         return LogDensityFailure(family, LogDensityErrorCode.SUPPORT_VIOLATION)
@@ -236,6 +319,19 @@ def _evaluate_log_survival(
 
 
 def _fingerprint(domain: str, family: FamilyId, validated: Mapping[str, float]) -> str:
+    """SHA-256 of the domain label, family and registry-ordered parameter hexes.
+
+    The domain label salts the digest differently per reducer, so a lifetime
+    log-likelihood is never mistaken for a density-only one with the same
+    parameters, and the value reducer carries its own label again.
+
+    :param domain: the reducer's salt string.
+    :param family: the family being reduced.
+    :param validated: registry-validated canonical parameters, in registry
+        order.
+    :returns: the 64-character lowercase hex digest.
+    """
+
     specification = FAMILY_REGISTRY.families[family]
     encoded = [validated[parameter.name].hex() for parameter in specification.parameters]
     payload = domain + "\0" + family.value + "\0" + "\0".join(encoded)
@@ -252,7 +348,13 @@ def _weighted_rows(
     """The observations of ``chunks`` one by one with their frequency weight (1 without weights).
 
     ``frequency_weights`` holds one chunk of weights per chunk of observations, of the same
-    length; a weight is a non-negative integer.
+    length; a weight is a non-negative integer.  A zero weight is yielded like any other —
+    the caller drops it — so a weighted row stands for exactly that many replicates.
+
+    :raises TypeError: when ``chunks``, a chunk, the weights or a weight chunk
+        is not iterable, or a weight is not an integer.
+    :raises ValueError: when the weights and observations do not match one to
+        one, chunk for chunk.
     """
 
     weight_chunks = None if frequency_weights is None else iter(frequency_weights)
@@ -290,6 +392,29 @@ def _reduce(
     admitted: frozenset[type],
     frequency_weights: Iterable[Iterable[int]] | None,
 ) -> LogLikelihoodResult:
+    """The shared reduction pass of both public reducers.
+
+    Observations are drawn in batches of ``BATCH_SIZE``; each batch is checked
+    for admitted types, the coarsening assumption is recorded the first time a
+    new-data kind or a truncation window appears, zero weights are dropped, and
+    the surviving terms are evaluated in one batch call.  A foreign type, a
+    scalar failure, the count bound or an unrepresentable final total all
+    return a typed failure carrying the count absorbed so far and the
+    coarsening assumption recorded so far — never a partial total.
+
+    :param family: the family being reduced.
+    :param chunks: the observation chunks, consumed once in order.
+    :param validated: registry-validated canonical parameters.
+    :param fingerprint_domain: the salt of this reducer's fingerprint domain.
+    :param admitted: the observation types this reducer accepts.
+    :param frequency_weights: optional per-chunk non-negative integer weights,
+        one chunk per chunk of observations.
+    :returns: a :class:`LogLikelihoodSuccess` or :class:`LogLikelihoodFailure`.
+    :raises TypeError: when a chunk or a weight chunk is not iterable, or a
+        weight is not an integer.
+    :raises ValueError: when the weights and observations do not match.
+    """
+
     fingerprint = _fingerprint(fingerprint_domain, family, validated)
     identity = tuple(
         validated[parameter.name].hex() for parameter in FAMILY_REGISTRY.families[family].parameters
@@ -301,6 +426,8 @@ def _reduce(
     def failure(
         code: LogLikelihoodErrorCode, scalar: LogDensityErrorCode | None
     ) -> LogLikelihoodFailure:
+        """Build a typed failure with the counts and coarsening recorded so far."""
+
         return LogLikelihoodFailure(
             family, code, accumulator.observation_count, scalar, assumption
         )
@@ -341,6 +468,12 @@ def _reduce(
 
 
 def _refuse_analytic_weights(analytic_weights: object) -> None:
+    """Refuse analytic weights until they are supported by these reducers.
+
+    :param analytic_weights: must be ``None``; any other value is refused.
+    :raises CapabilityError: with code ``ANALYTIC_WEIGHTS_UNSUPPORTED``.
+    """
+
     if analytic_weights is not None:
         raise CapabilityError(CapabilityCode.ANALYTIC_WEIGHTS_UNSUPPORTED, ANALYTIC_WEIGHTS_MESSAGE)
 
@@ -384,6 +517,47 @@ def reduce_lifetime_log_likelihood_chunks(
     ``observation_count == 0`` and a total of ``0.0``. Use
     :class:`~veridist.engine.streaming.IterableDataSource` to enforce a
     single pass. See the module docstring for the numerical guarantees.
+
+    :param family: one of ``SUPPORTED_LIFETIME_FAMILIES``; anything else
+        raises ``ValueError``.
+    :param chunks: an iterable (or
+        :class:`~veridist.engine.streaming.StreamSource`) of iterables of
+        lifetime observations, consumed in order.
+    :param frequency_weights: optional per-chunk non-negative integer weights.
+    :param analytic_weights: refused with ``CapabilityError`` until supported.
+    :param parameters: the family's canonical parameters as keyword arguments.
+    :returns: a :class:`LogLikelihoodSuccess` with the exact total (rounded
+        once), or a :class:`LogLikelihoodFailure` with one closed code.
+    :raises TypeError: when ``family`` is not a ``FamilyId``, a chunk is not
+        iterable, or a canonical parameter name is unknown.
+    :raises ValueError: when a canonical parameter is invalid, the family is
+        not a lifetime family, or the weights do not match the observations.
+
+    Example::
+
+        >>> from veridist.families.registry import FamilyId
+        >>> from veridist.domain.lifetimes import (
+        ...     ExactLifetime,
+        ...     LeftCensoredLifetime,
+        ...     RightCensoredLifetime,
+        ... )
+        >>> from veridist.statistics.lifetime_log_likelihood import (
+        ...     reduce_lifetime_log_likelihood_chunks,
+        ... )
+        >>> result = reduce_lifetime_log_likelihood_chunks(
+        ...     FamilyId.EXPONENTIAL,
+        ...     [[ExactLifetime(1.0), RightCensoredLifetime(2.0)]],
+        ...     rate=0.5,
+        ... )
+        >>> result.observation_count, round(result.total_log_likelihood, 6)
+        (2, -2.193147)
+        >>> result.coarsening_assumption is None
+        True
+        >>> censored = reduce_lifetime_log_likelihood_chunks(
+        ...     FamilyId.EXPONENTIAL, [[LeftCensoredLifetime(1.0)]], rate=0.5
+        ... )
+        >>> round(censored.total_log_likelihood, 6), censored.coarsening_assumption.value
+        (-0.932752, 'independent_censoring_and_truncation')
     """
 
     validated = _validate_family_and_parameters(family, parameters)
@@ -415,6 +589,35 @@ def reduce_value_log_likelihood_chunks(
     on the finite values. Everything else, including the weights, the coarsening assumption,
     the single-pass behaviour of ``chunks`` and the failure accounting, is as documented for
     the lifetime reducer.
+
+    :param family: one of ``SUPPORTED_VALUE_FAMILIES``; anything else raises
+        ``ValueError``.
+    :param chunks: an iterable (or
+        :class:`~veridist.engine.streaming.StreamSource`) of iterables of value
+        observations, consumed in order.
+    :param frequency_weights: optional per-chunk non-negative integer weights.
+    :param analytic_weights: refused with ``CapabilityError`` until supported.
+    :param parameters: the family's canonical parameters as keyword arguments.
+    :returns: a :class:`LogLikelihoodSuccess` or :class:`LogLikelihoodFailure`,
+        as for the lifetime reducer.
+    :raises TypeError: when ``family`` is not a ``FamilyId``, a chunk is not
+        iterable, or a canonical parameter name is unknown.
+    :raises ValueError: when a canonical parameter is invalid, the family is
+        not a value family, or the weights do not match the observations.
+
+    Example::
+
+        >>> from veridist.families.registry import FamilyId
+        >>> from veridist.domain.values import ExactValue, RightCensoredValue
+        >>> from veridist.statistics.lifetime_log_likelihood import (
+        ...     reduce_value_log_likelihood_chunks,
+        ... )
+        >>> result = reduce_value_log_likelihood_chunks(
+        ...     FamilyId.NORMAL, [[ExactValue(0.0), RightCensoredValue(1.0)]],
+        ...     mu=0.0, sigma=1.0,
+        ... )
+        >>> result.observation_count, round(result.total_log_likelihood, 6)
+        (2, -2.75996)
     """
 
     validated = _validate_family_and_parameters(family, parameters)

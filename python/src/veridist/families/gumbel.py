@@ -45,7 +45,28 @@ _EXP_LIMIT = 700.0
 
 
 class GumbelFitFailureCode(StrEnum):
-    """Reasons a finite right-Gumbel point estimate is unavailable."""
+    """Reasons a finite right-Gumbel point estimate is unavailable.
+
+    Each member names the exact condition that produced it:
+
+    ``EMPTY_SAMPLE``
+        no observations were admitted -- the input was empty, or a one-shot
+        iterator had already been exhausted when the fit acquired it.
+    ``NO_OBSERVED_EVENTS``
+        observations were admitted but none was an ``ExactValue``.
+    ``DEGENERATE_SAMPLE``
+        every exact value was identical and no censoring point exceeded it
+        (a single observation included), so the likelihood is unbounded and
+        no finite maximum exists.
+    ``OPTIMIZER_EXHAUSTED``
+        standardization or the searches raised ``ArithmeticError``,
+        ``OverflowError`` or ``ValueError`` -- for example deviations that
+        are not representable.
+    ``BOUNDARY_SOLUTION``
+        the searches reached a hard limit (``|log(scale)|`` of ``20``, or a
+        standardized location of ``±64``) without finding an interior
+        optimum.
+    """
 
     EMPTY_SAMPLE = "EMPTY_SAMPLE"
     NO_OBSERVED_EVENTS = "NO_OBSERVED_EVENTS"
@@ -98,6 +119,7 @@ class GumbelFitSuccess:
     _evidence: FitEvidence = field(default_factory=FitEvidence, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        """Require a finite location, a finite positive scale and a finite log-likelihood."""
         if not (isfinite(self.location) and isfinite(self.scale) and self.scale > 0.0):
             raise ValueError("gumbel location and scale must be finite, with positive scale")
         if not isfinite(self.log_likelihood):
@@ -174,23 +196,76 @@ def fit_gumbel_right(
 
     ``observations`` are :class:`~veridist.domain.values.ExactValue` and
     :class:`~veridist.domain.values.RightCensoredValue` items; lifetime
-    observations raise ``TypeError``.
+    observations raise ``TypeError``.  Left- or interval-censored values,
+    truncation windows, ``analytic_weights`` and ``censoring`` other than
+    ``"right"`` raise :class:`~veridist.engine.errors.CapabilityError` until
+    fitting for them is available.
 
-    Without censoring the location has a closed form for each scale, and the
-    estimate maximizes the resulting one-dimensional profile of ``log(scale)``.
-    With right censoring the location is profiled out of a search over
-    ``log(scale)``.  Both searches widen their bracket up to a hard limit and
-    report ``BOUNDARY_SOLUTION`` instead of a converged result if the optimum
-    stays on the limit.  They run on the data standardized by the mean of the
-    exact values and the largest deviation of any observation from it, so the
-    estimate is equivariant under ``x -> a * x + b`` with ``a > 0`` (a negative
-    ``a`` would turn the right Gumbel into a left one); the search covers scales
-    from about ``2e-9`` to ``5e8`` times that deviation and locations within
-    ``64`` of them.
+    Estimator: without censoring the location has a closed form for each
+    scale, and the estimate maximizes the resulting one-dimensional profile
+    of ``log(scale)`` by a deterministic golden-section search over
+    ``[-6, 6]`` that widens its bracket up to the hard limits ``±20``.
+    With right censoring the location is profiled out of a nested search
+    over ``log(scale)`` (same bounds) and the standardized location
+    (bounds ``[-8, 8]`` widened to ``±64``); the censored term is the
+    log-survival ``log(1 - exp(-exp(-z)))`` evaluated without overflow.
+    Both searches run on the data standardized by the mean of the exact
+    values and the largest deviation of any observation from it, so the
+    estimate is equivariant under ``x -> a * x + b`` with ``a > 0`` (a
+    negative ``a`` would turn the right Gumbel into a left one); the search
+    covers scales from about ``2e-9`` to ``5e8`` times that deviation and
+    locations within ``64`` of them.
 
-    ``DEGENERATE_SAMPLE`` is returned when every exact value is identical (this
-    includes a single observation) and no censoring point exceeds it, since the
-    likelihood is then unbounded.
+    Failure taxonomy (exact conditions in :class:`GumbelFitFailureCode`):
+    ``EMPTY_SAMPLE`` (nothing admitted), ``NO_OBSERVED_EVENTS`` (no exact
+    observation), ``DEGENERATE_SAMPLE`` (every exact value identical and no
+    censoring point above it), ``BOUNDARY_SOLUTION`` (the optimum stayed on
+    a hard limit) and ``OPTIMIZER_EXHAUSTED`` (an arithmetic error escaped
+    the standardization or the searches).  There is no ``INVALID_SUPPORT``:
+    the right-Gumbel support is the whole real line.
+
+    Convergence semantics: ``GumbelFitSuccess.converged`` is always ``True``
+    because a result that exists only at the edge of the search range is the
+    ``BOUNDARY_SOLUTION`` failure instead.  Failures always report
+    ``converged=False``, ``complete=False`` and ``restart_failures=0``: the
+    searches are deterministic and never restart.
+
+    :param observations: iterable of exact/right-censored real values;
+        consumed once.
+    :param frequency_weights: optional per-observation repetition counts
+        (non-negative integers); ``None`` means weight one everywhere.  The
+        length must match ``observations``; observations are expanded by
+        exact integer repetition, never by floating-point weighting.
+    :param analytic_weights: reserved; any value other than ``None`` raises
+        ``CapabilityError``.
+    :param censoring: the censoring-semantics keyword; only ``"right"`` is
+        supported (``"left"``/``"interval"`` raise ``CapabilityError``, any
+        other string ``ValueError``).
+    :param truncation: reserved; any value other than ``None`` raises
+        ``CapabilityError``.
+    :returns: :class:`GumbelFitSuccess` (interior, converged MLE with
+        ``location``, ``scale``, ``log_likelihood`` and the counts) or
+        :class:`GumbelFitFailure` (one of the five codes above).
+    :raises TypeError: for lifetime observations or frequency weights that
+        are not non-negative integers.
+    :raises ValueError: when ``frequency_weights`` length mismatches
+        ``observations``, or ``censoring`` is not one of ``"right"``,
+        ``"left"``, ``"interval"``.
+    :raises CapabilityError: for ``analytic_weights``, ``truncation``,
+        ``censoring="left"`` or ``censoring="interval"``.
+
+    Example::
+
+        >>> from veridist import ExactValue, RightCensoredValue, fit_gumbel_right
+        >>> fit = fit_gumbel_right([ExactValue(v) for v in (-1.0, 0.3, 1.7, 2.4)])
+        >>> round(fit.location, 4), round(fit.scale, 4)
+        (0.1845, 1.2208)
+        >>> censored = fit_gumbel_right([ExactValue(0.0), RightCensoredValue(3.0),
+        ...                              ExactValue(1.0)])
+        >>> round(censored.location, 4), round(censored.scale, 4)
+        (0.9176, 1.371)
+        >>> print(fit_gumbel_right([ExactValue(1.0)]).code)
+        DEGENERATE_SAMPLE
     """
 
     values = admitted_real_observations(
@@ -204,6 +279,7 @@ def fit_gumbel_right(
     events = sum(type(value) is ExactValue for value in values)
 
     def failure(code: GumbelFitFailureCode) -> GumbelFitFailure:
+        """Build the typed failure for ``code`` from the admitted counts."""
         return GumbelFitFailure(code, count, events, count - events)
 
     if count == 0:
@@ -224,6 +300,8 @@ def fit_gumbel_right(
         if events == count:
 
             def profile(log_scale: float) -> float:
+                """Return the uncensored profile log-likelihood at this
+                standardized ``log_scale``."""
                 scale_ = exp(log_scale)
                 location_ = -scale_ * (_log_sum_exp_negated(standardized, scale_) - log(events))
                 return -events * log_scale - (sum_exact - events * location_) / scale_ - events
@@ -243,10 +321,13 @@ def fit_gumbel_right(
             censored_groups = tuple(Counter((value - center) / peak for value in censored).items())
 
             def at_log_scale(log_scale: float) -> Callable[[float], float]:
+                """Return the inner log-likelihood function of the
+                standardized location at this ``log_scale``."""
                 scale_ = exp(log_scale)
                 log_total = _log_sum_exp_negated(standardized, scale_)
 
                 def at_location(location_: float) -> float:
+                    """Return the censored log-likelihood at this standardized location."""
                     exact_part = (
                         -events * log_scale
                         - (sum_exact - events * location_) / scale_

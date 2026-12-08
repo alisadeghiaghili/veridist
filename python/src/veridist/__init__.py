@@ -14,6 +14,22 @@ cells — ``refit_monte_carlo_gof``, ``bootstrap_interval`` with
 ``information_criteria``, with their typed failures such as
 ``MonteCarloRefitFailure`` — and ``veridist.scale`` provides the large-data
 fits and their large-n goodness of fit.
+
+The remaining user-facing surfaces are reached the same way, from their own
+namespaces: ``veridist.reporting`` renders explicit-locale, fully escaped HTML
+reports for closed-catalog results (``render_exponential_report`` and
+``ReportLocale``), and ``veridist.adapters`` carries the strict sequential CSV
+lifetime ingestion adapter (``CsvLifetimeAdapter`` and its schema, limits and
+typed failure taxonomy). ``veridist.execution`` owns the single-pass and
+checkpointed CSV orchestration whose entry points are re-exported here.
+
+Example::
+
+    >>> import veridist
+    >>> veridist.__version__
+    '2.2.1'
+    >>> veridist.fit_exponential_csv.__name__
+    'fit_exponential_csv'
 """
 
 __version__ = "2.2.1"

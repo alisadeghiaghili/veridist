@@ -51,18 +51,37 @@ def initialize_worker(modules: tuple[str, ...]) -> None:
 
 
 class Job(Protocol):
-    """What a pass folds each partition into; picklable, so that workers can receive it."""
+    """What a pass folds each partition into; picklable, so that workers can receive it.
+
+    A job is the contract between a pass and the executors: it reads one partition, folds
+    it into an exact value, encodes that value as canonical bytes (what leaves a worker),
+    restores the bytes, names the identity of the merge and gives the pass its exact
+    checkpoint key. Implementations are :class:`FoldJob` (a mergeable state) and
+    :class:`~veridist.scale._multi_pass.ProfileJob` (the profile sums).
+    """
 
     def run(self, source: BatchReader, partition: Partition, max_rows: int) -> bytes:
-        """Read ``partition`` and return the canonical bytes of what it folds into."""
+        """Read ``partition`` from ``source`` and return the canonical bytes of what it folds into.
+
+        ``max_rows`` bounds the rows of one batch. The error is the job's and the source's
+        own (the source's ``SOURCE_UNREADABLE`` included); it is what
+        :func:`is_transient` inspects.
+        """
         ...
 
     def restore(self, data: bytes) -> Any:
-        """The mergeable value that ``data`` encodes (``merge`` combines two of them)."""
+        """The mergeable value that ``data`` encodes (``merge`` combines two of them).
+
+        ``data`` is the output of :meth:`run` for this job; a value restored from other
+        bytes is refused by the state's own checks, never merged silently.
+        """
         ...
 
     def identity(self) -> Any:
-        """The value of no rows: merging it into another changes nothing."""
+        """The value of no rows: merging it into another changes nothing.
+
+        It is the starting value of a fold and the neutral element of ``merge``.
+        """
         ...
 
     def checkpoint_key(self) -> tuple[object, ...]:
@@ -81,29 +100,55 @@ class FoldJob:
     ``rows_read`` is an optional one-element list sink handed to every fold: the rows a
     source yielded before a state refusal are added to it, so a one-pass fit over a
     source that can be read only once can still report how far it got.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale._one_pass import ExponentialState
+        >>> from veridist.scale._sources import NumpySource
+        >>> job = FoldJob(ExponentialState)
+        >>> source = NumpySource(np.array([1.0, 2.0, 3.0]))
+        >>> partition = source.partitions()[0]
+        >>> data = job.run(source, partition, max_rows=10)
+        >>> state = job.restore(data)
+        >>> state.count
+        3
+        >>> state == job.restore(job.run(source, partition, max_rows=10))
+        True
     """
 
     state_type: type[MergeableState[Any]]
     rows_read: list[int] | None = None
 
     def run(self, source: BatchReader, partition: Partition, max_rows: int) -> bytes:
+        """Fold ``partition`` into a ``state_type`` state and return its canonical bytes."""
         return fold_partition(
             source, partition, self.state_type, max_rows=max_rows, rows_read=self.rows_read
         ).to_bytes()
 
     def restore(self, data: bytes) -> MergeableState[Any]:
+        """The state ``data`` encodes, through ``state_type.from_bytes``."""
         return self.state_type.from_bytes(data)
 
     def identity(self) -> MergeableState[Any]:
+        """The empty state of ``state_type``: the identity of the fold."""
         return self.state_type.empty()
 
     def checkpoint_key(self) -> tuple[object, ...]:
+        """The fold's identity: the ``"fold"`` tag, the state tag and its schema version."""
         return ("fold", self.state_type.STATE_TAG, self.state_type.SCHEMA_VERSION)
 
 
 @dataclass(frozen=True, slots=True)
 class PartitionTask:
-    """One partition of one pass: everything a worker needs, and nothing else."""
+    """One partition of one pass: everything a worker needs, and nothing else.
+
+    It is a pure description: ``source`` is the source (or, for worker processes, the
+    picklable source to rebuild the reader from), ``partition`` the descriptor,
+    ``max_rows`` the batch cap, ``job`` what to fold it into and ``retries`` how many
+    times a transient error is read again. Running it does not depend on anything else in
+    the process, which is what makes it safe to run on a worker.
+    """
 
     source: BatchReader
     partition: Partition
@@ -114,7 +159,13 @@ class PartitionTask:
 
 @dataclass(frozen=True, slots=True)
 class TaskOutcome:
-    """What a task returns: the partition's ordinal, its state bytes and the re-reads it took."""
+    """What a task returns: the partition's ordinal, its state bytes and the re-reads it took.
+
+    ``ordinal`` names the partition the outcome belongs to (the executors merge in
+    completion order, so the ordinal is what identifies it); ``data`` is the canonical
+    bytes of the folded value; ``retries`` is how many times the partition was read again
+    after a transient error (zero when the first read succeeded).
+    """
 
     ordinal: int
     data: bytes
@@ -126,6 +177,18 @@ def is_transient(error: BaseException | None) -> bool:
 
     An ``OSError`` that is not a ``FileNotFoundError`` or a ``PermissionError`` is; so is the
     ``SOURCE_UNREADABLE`` of a source whose cause is one. Nothing else is.
+
+    Example::
+
+        >>> from veridist.scale._tasks import is_transient
+        >>> is_transient(OSError("the disk blinked"))
+        True
+        >>> is_transient(FileNotFoundError("gone"))
+        False
+        >>> is_transient(PermissionError("denied"))
+        False
+        >>> is_transient(ValueError("a policy refusal"))
+        False
     """
 
     if isinstance(error, ScaleSourceError):
@@ -138,7 +201,14 @@ def is_transient(error: BaseException | None) -> bool:
 def run_partition_task(task: PartitionTask) -> TaskOutcome:
     """Run one task, reading its partition again after a transient error, up to its cap.
 
-    The last read is not guarded: its error, whatever it is, is raised.
+    The first ``task.retries`` reads are guarded: an error that
+    :func:`is_transient` accepts is read again from the start of the partition, and any
+    other error is raised as it is. The last read is not guarded: its error, whatever it
+    is, is raised, so a refusal of the value policy or of a state is the same typed error
+    whatever the executor and however many retries were allowed.
+
+    ``task`` is the whole description (source, partition, batch cap, job, retry cap); the
+    return is the :class:`TaskOutcome` of the partition, with the number of re-reads it took.
     """
 
     for retried in range(task.retries):

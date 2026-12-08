@@ -106,6 +106,8 @@ WINDOW_GROWTH: Final = 2.0
 """A window whose ends are not both beyond the level is multiplied by this."""
 
 MAX_WINDOW_EXPANSIONS: Final = 3
+"""The most window doublings: a window whose ends are not both beyond the level."""
+
 MAX_QUANTITIES: Final = 64
 """The most derived quantities one call accepts (each needs at most two confirmation points)."""
 
@@ -138,8 +140,13 @@ class QuantityKind(StrEnum):
     """The derived quantities a profile interval can be asked for."""
 
     MEAN = "mean"
+    """The distribution mean; no argument."""
+
     QUANTILE = "quantile"
+    """The ``probability`` quantile (the B-life); the argument is a probability."""
+
     SURVIVAL = "survival"
+    """The survival probability at a time; the argument is a finite time."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +157,13 @@ class Quantity:
     argument: float | None = None
 
     def __post_init__(self) -> None:
+        """Guard the quantity: the kind's argument rule.
+
+        ``TypeError`` for a ``kind`` that is not a :class:`QuantityKind`, or for an
+        argument of a quantile or a survival that is not a float; ``ValueError`` for
+        a mean with an argument, a probability outside ``(0, 1)`` or a time that is
+        not finite.
+        """
         if not isinstance(self.kind, QuantityKind):
             raise TypeError("kind must be a QuantityKind")
         if self.kind is QuantityKind.MEAN:
@@ -173,19 +187,36 @@ class Quantity:
 
 
 def mean() -> Quantity:
-    """The distribution mean."""
+    """The distribution mean.
+
+    Example::
+
+        >>> from veridist.scale._profile_intervals import mean, quantile, survival
+        >>> mean().name
+        'mean'
+        >>> quantile(0.1).name  # the B10 life
+        'quantile:0.1'
+        >>> survival(30.0).name
+        'survival:30.0'
+    """
 
     return Quantity(QuantityKind.MEAN)
 
 
 def quantile(probability: float) -> Quantity:
-    """The ``probability`` quantile (the B-life: ``quantile(0.1)`` is B10)."""
+    """The ``probability`` quantile (the B-life: ``quantile(0.1)`` is B10).
+
+    :param probability: strictly between 0 and 1; anything else is a ``ValueError``.
+    """
 
     return Quantity(QuantityKind.QUANTILE, probability)
 
 
 def survival(time: float) -> Quantity:
-    """The survival probability at ``time``."""
+    """The survival probability at ``time``.
+
+    :param time: any finite float; a non-finite time is a ``ValueError``.
+    """
 
     return Quantity(QuantityKind.SURVIVAL, time)
 
@@ -194,7 +225,10 @@ class ProfileUnavailableReason(StrEnum):
     """Why a derived quantity has no profile interval."""
 
     NOT_IMPLEMENTED = "NOT_IMPLEMENTED"
+    """The in-memory fit has no profile likelihood of this quantity for the family."""
+
     NOT_REPRESENTABLE = "NOT_REPRESENTABLE"
+    """The quantity is not representable at the fitted parameters."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,6 +289,11 @@ class _Target:
 
 
 def _basis_of(result: object) -> ProfileBasis:
+    """The profile basis the fit kept, or the typed refusal.
+
+    :raises ScaleInferenceError: with ``FIT_NOT_PROFILABLE`` when ``result`` is not a
+        successful Weibull or Gumbel scale fit, or its evidence kept no basis.
+    """
     from veridist.scale._evidence import ProfileEvidence
 
     fit = getattr(result, "fit", None)
@@ -287,6 +326,7 @@ def _weibull_targets(
     anchor = basis.anchor
 
     def log_scale(point: float, a: float) -> float:
+        """The log-scale of the profile boundary: ``anchor + a / k`` at ``k = exp(point)``."""
         return anchor + a / exp(point)
 
     scale = _Target(log_scale, True, exp_or_inf, parameters["scale"])
@@ -312,6 +352,7 @@ def _weibull_quantity(
         estimate = scale * gamma(1.0 + 1.0 / shape)
 
         def log_mean(point: float, a: float) -> float:
+            """The log-mean of the profile boundary: ``anchor + a / k + lgamma(1 + 1/k)``."""
             k = exp(point)
             return anchor + a / k + lgamma(1.0 + 1.0 / k)
 
@@ -322,6 +363,7 @@ def _weibull_quantity(
         level = log(-log1p(-item.argument))
 
         def log_quantile(point: float, a: float) -> float:
+            """The log-quantile of the profile boundary: ``anchor + (a + level) / k``."""
             k = exp(point)
             return anchor + a / k + level / k
 
@@ -332,21 +374,29 @@ def _weibull_quantity(
     log_time = log(item.argument)
 
     def survival_at(point: float, a: float) -> float:
+        """The survival probability on the profile boundary at ``k = exp(point)``."""
         return exp(-exp_or_inf(exp(point) * (log_time - anchor) - a))
 
     return _checked_target(_Target(survival_at, True, float, estimate))
 
 
 def _checked_target(target: _Target) -> _Target:
+    """The target when its estimate is finite, else an ``ArithmeticError``.
+
+    The caller turns that into the typed ``NOT_REPRESENTABLE`` absence of the
+    quantity, so an unrepresentable estimate never becomes an interval.
+    """
     if not isfinite(target.estimate):
         raise ArithmeticError("the estimate is not finite")
     return target
 
 
 def _gumbel_location(basis: ProfileBasis) -> _Target:
+    """The location of a right-Gumbel fit as a target, decreasing in ``a``."""
     anchor, spread, offset = basis.anchor, basis.spread, basis.offset
 
     def location(point: float, a: float) -> float:
+        """The location of the profile boundary: ``anchor + spread * (offset - a / k)``."""
         return anchor + spread * (offset - a / exp(point))
 
     return _Target(location, False, float)
@@ -380,6 +430,7 @@ def _read(
 
 
 def _psi(basis: ProfileBasis, total: float) -> float:
+    """The deviance input of a sum: ``log(S0 / n)``, the log of the fitted mean weight."""
     return log(total / basis.count)
 
 
@@ -492,10 +543,18 @@ def _locate(
     surrogate: Surrogate,
     span: tuple[float, float],
 ) -> _Located:
+    """The two points of ``span`` where ``target`` attains its extremes on the polynomial.
+
+    The extremes are located on the surrogate only (no data is read); the confirmation
+    pass then evaluates the exact deviance at them.
+    """
     value = target.value
 
     def along(branch: str) -> Any:
+        """The target evaluated on one branch of the likelihood boundary."""
+
         def at(point: float) -> float:
+            """The target at ``point`` on the ``branch`` boundary of the region."""
             bound = boundary_at(form, delta, point, surrogate.value(point))
             return float(value(point, getattr(bound, branch)))
 
@@ -532,6 +591,23 @@ def _compute(
     Mapping[str, DerivedEstimate | ProfileUnavailable],
     ProfileResolution,
 ]:
+    """The whole profile run: window, refinement, confirmation and the reported intervals.
+
+    Reads the window pass (expanding while an end is not beyond the level, until the
+    edge of the search domain refuses with ``PROFILE_UNBOUNDED``), refines the
+    polynomial by nested degrees until two degrees agree to the tolerance, locates the
+    extremes of every target on it, reads the exact sums at those points in the
+    confirmation pass, and refuses with ``PROFILE_NOT_CONVERGED`` when the exact
+    deviance differs from the polynomial by more than the tolerance. The reported
+    values are evaluated from the exact sums; the polynomial decides only where to
+    look.
+
+    :raises ScaleSourceError: with ``PARTITION_CHANGED`` when a pass does not read the
+        rows of the fit.
+    :raises ScaleInferenceError: with ``PROFILE_NOT_COMPUTABLE`` for a non-finite sum,
+        ``PROFILE_UNBOUNDED`` at the edge of the search domain and
+        ``PROFILE_NOT_CONVERGED`` when the plan cannot settle the polynomial.
+    """
     delta = _chi_square_1(level)
     form = LikelihoodForm(basis.count, basis.sum_w, basis.reduced_maximum)
     half = min(WINDOW_FACTOR * sqrt(delta) * _relative_error(result, basis), LOG_DOMAIN_LIMIT)
@@ -546,6 +622,7 @@ def _compute(
     center = log(basis.rate)
 
     def excess(point: float) -> float:
+        """The polynomial deviance at ``point`` beyond the chi-square level ``delta``."""
         return surrogate_deviance(form, surrogate, point) - delta
 
     if not excess(center) < 0.0:
@@ -595,6 +672,7 @@ def _compute(
         raise ScaleInferenceError(ScaleInferenceErrorCode.PROFILE_NOT_CONVERGED)
 
     def interval(name: str) -> tuple[float, float]:
+        """The reported ``(lower, upper)`` of one target, from its exact confirmation sums."""
         item, spot = targets[name], located[name]
         low = _end(item, form, delta, spot.lower, exact[spot.lower], False)
         high = _end(item, form, delta, spot.upper, exact[spot.upper], True)
@@ -666,6 +744,20 @@ def profile_intervals(
     so it is a store of its own, not the fit's. ``ScaleInferenceError`` with
     ``FIT_NOT_PROFILABLE`` for a fit that is not a successful Weibull or Gumbel scale fit, and
     the refusals named in the module documentation.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale import NumpySource, fit, profile_intervals
+        >>> values = np.sort(np.random.default_rng(7).weibull(2.5, size=120) * 3.0)
+        >>> result = fit(NumpySource(values), "weibull_min")
+        >>> out = profile_intervals(NumpySource(values), result)
+        >>> (round(out.parameters["shape"].lower, 4), round(out.parameters["shape"].upper, 4))
+        (2.1072, 2.802)
+        >>> round(out.deviance, 6)  # the chi-square quantile of level 0.95
+        3.841459
+        >>> out.resolution.surrogate_degree
+        32
     """
 
     basis = _basis_of(result)

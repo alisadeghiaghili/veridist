@@ -61,12 +61,25 @@ from veridist.scale._planner import ProfileSums
 from veridist.scale._profile_basis import ProfileBasis
 
 ScaleStatistics = NormalStatistics | GammaStatistics | LognormalStatistics
+"""The finalized statistics of the one-pass families a :class:`StateEvidence` can hold."""
 
 
 def squares_about(
     count: int, total: Fraction, total_of_squares: Fraction, center: float
 ) -> Fraction:
-    """The exact ``sum (y - center)**2`` from the exact ``sum y`` and ``sum y*y``."""
+    """The exact ``sum (y - center)**2`` from the exact ``sum y`` and ``sum y*y``.
+
+    The identity ``sum (y - c)**2 = sum y*y - 2 c sum y + n c*c`` with ``c`` the exact
+    value of the binary64 ``center``; the result is exact, so it stays authoritative
+    where the rounded sums cannot.
+
+    Example::
+
+        >>> from fractions import Fraction
+        >>> from veridist.scale._evidence import squares_about
+        >>> squares_about(2, Fraction(5), Fraction(17), 2.0)  # (1 - 2)**2 + (4 - 2)**2
+        Fraction(5, 1)
+    """
 
     anchor = Fraction(center)
     return total_of_squares - 2 * anchor * total + count * anchor * anchor
@@ -136,6 +149,10 @@ class StateEvidence(FitEvidence):
     __slots__ = ("statistics",)
 
     def __init__(self, statistics: ScaleStatistics) -> None:
+        """An evidence holding ``statistics`` and no observation.
+
+        :param statistics: the finalized sufficient statistics of the fit.
+        """
         super().__init__()
         self.statistics = statistics
 
@@ -154,6 +171,12 @@ class StateEvidence(FitEvidence):
     def _compute(
         self, family: FamilyId, parameters: Mapping[str, float]
     ) -> FitUncertainty | UncertaintyUnavailable:
+        """The uncertainty at one parameter vector, or the typed unavailable value.
+
+        Builds the model of the statistics with :func:`model_of`; a derived sum beyond
+        the float range is :attr:`UncertaintyUnavailableReason.NOT_COMPUTABLE`, never
+        an exception.
+        """
         try:
             model = model_of(self.statistics)
         except (ArithmeticError, ValueError):
@@ -169,7 +192,11 @@ class StateEvidence(FitEvidence):
 
 
 def _moments(sums: ProfileSums) -> tuple[float, float]:
-    """The weighted mean ``S1 / S0`` and the weighted variance of the centred observations."""
+    """The weighted mean ``S1 / S0`` and the weighted variance of the centred observations.
+
+    The variance is floored at zero so that rounding of the sums cannot make it
+    negative.
+    """
 
     first = sums.s1 / sums.s0
     return first, max(sums.s2 / sums.s0 - first * first, 0.0)
@@ -253,6 +280,10 @@ class _FittedPoint:
     _evaluation: Evaluation
 
     def evaluate(self, theta: tuple[float, ...], *, precise: bool = True) -> Evaluation:
+        """The stored information at the fitted parameters, and nowhere else.
+
+        :raises ValueError: for any ``theta`` other than the one the fit ended on.
+        """
         if theta != self._theta:
             raise ValueError("the information is available only at the fitted parameters")
         return self._evaluation
@@ -262,6 +293,7 @@ class WeibullSumsModel(_FittedPoint, WeibullModel):
     """The Weibull model of a multi-pass fit: the information at the fitted parameters."""
 
     def __init__(self, theta: tuple[float, ...], evaluation: Evaluation) -> None:
+        """A model that answers only at ``theta`` with the stored ``evaluation``."""
         self._theta = theta
         self._evaluation = evaluation
 
@@ -270,6 +302,7 @@ class GumbelSumsModel(_FittedPoint, GumbelModel):
     """The right-Gumbel model of a multi-pass fit: the information at the fitted parameters."""
 
     def __init__(self, theta: tuple[float, ...], evaluation: Evaluation) -> None:
+        """A model that answers only at ``theta`` with the stored ``evaluation``."""
         self._theta = theta
         self._evaluation = evaluation
 
@@ -287,17 +320,32 @@ class WaldUncertainty(FitUncertainty):
     def interval_details(
         self, level: float = 0.95, method: str = "wald"
     ) -> Mapping[str, ParameterInterval]:
+        """The parameter intervals of the fit; ``method="profile"`` is refused.
+
+        :raises NotImplementedError: for ``method="profile"``: a profile-likelihood
+            interval would need further passes over the source, which this object
+            holds none of (use ``veridist.scale.profile_intervals(source, result)``).
+        """
         _refuse_profile(method)
         return FitUncertainty.interval_details(self, level, method)
 
     def _derived(
         self, kind: str, argument: float, level: float, method: str
     ) -> DerivedEstimate:
+        """The derived-quantity estimate of the fit; ``method="profile"`` is refused.
+
+        :raises NotImplementedError: for ``method="profile"``, as
+            :meth:`interval_details` does.
+        """
         _refuse_profile(method)
         return FitUncertainty._derived(self, kind, argument, level, method)
 
 
 def _refuse_profile(method: object) -> None:
+    """Raise ``NotImplementedError`` for ``method == "profile"``, pass everything else.
+
+    The message names the source-backed alternative so the refusal is actionable.
+    """
     if method == "profile":
         raise NotImplementedError(
             "profile likelihood intervals of a multi-pass scale fit need further passes over "
@@ -322,6 +370,17 @@ class ProfileEvidence(FitEvidence):
         build: Callable[[], Evaluation],
         basis: ProfileBasis | None = None,
     ) -> None:
+        """An evidence that builds its information on demand and holds no observation.
+
+        :param family: the multi-pass family of the fit.
+        :param theta: the fitted parameters, the only point at which the information
+            exists.
+        :param build: the closed form of the observed information at ``theta``; called
+            at most once per parameter vector asked of :meth:`uncertainty`.
+        :param basis: the :class:`~veridist.scale._profile_basis.ProfileBasis` of the
+            fit, when profile intervals may be asked of the source; ``None`` when the
+            fit kept none.
+        """
         super().__init__()
         self._theta = theta
         self._build = build
@@ -343,6 +402,13 @@ class ProfileEvidence(FitEvidence):
     def _compute(
         self, family: FamilyId, parameters: Mapping[str, float]
     ) -> FitUncertainty | UncertaintyUnavailable:
+        """The Wald uncertainty at one parameter vector, or the typed unavailable value.
+
+        Builds the information with the stored ``_build``; a failure of that closed
+        form is :attr:`UncertaintyUnavailableReason.NOT_COMPUTABLE`, never an
+        exception. The result is wrapped in a :class:`WaldUncertainty`, which refuses
+        profile intervals.
+        """
         try:
             evaluation = self._build()
         except (ArithmeticError, ValueError):

@@ -45,7 +45,31 @@ _STIRLING_SHAPE = 8.0
 
 
 class GammaFitFailureCode(StrEnum):
-    """Reasons a finite gamma point estimate is unavailable."""
+    """Reasons a finite gamma point estimate is unavailable.
+
+    Each member names the exact condition that produced it:
+
+    ``EMPTY_SAMPLE``
+        no observations were admitted -- the input was empty, or a one-shot
+        iterator had already been exhausted when the fit acquired it.
+    ``NO_OBSERVED_EVENTS``
+        observations were admitted but none was an ``ExactLifetime``.
+    ``INVALID_SUPPORT``
+        an admitted time was not strictly positive; times are finite by
+        construction, so this means a time of exactly ``0.0``.
+    ``DEGENERATE_SAMPLE``
+        every exact time was identical and no censoring time exceeded the
+        common value (a single observation included), so the likelihood is
+        unbounded and no finite maximum exists.
+    ``OPTIMIZER_EXHAUSTED``
+        standardization or the searches raised ``ArithmeticError``,
+        ``OverflowError`` or ``ValueError`` -- for example standardized times
+        that are not representable.
+    ``BOUNDARY_SOLUTION``
+        the searches reached a hard limit (``|log(shape)|`` or
+        ``|log(scale)|`` of ``20`` in standardized units) without finding an
+        interior optimum; this is what very heavy censoring reports.
+    """
 
     EMPTY_SAMPLE = "EMPTY_SAMPLE"
     NO_OBSERVED_EVENTS = "NO_OBSERVED_EVENTS"
@@ -101,6 +125,7 @@ class GammaFitSuccess:
     _evidence: FitEvidence = field(default_factory=FitEvidence, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        """Require a finite positive shape, a finite positive scale and a finite log-likelihood."""
         if not (isfinite(self.shape) and self.shape > 0.0):
             raise ValueError("shape must be finite and positive")
         if not (isfinite(self.scale) and self.scale > 0.0 and isfinite(self.log_likelihood)):
@@ -178,23 +203,80 @@ def fit_gamma(
     ``observations`` are :class:`~veridist.domain.lifetimes.ExactLifetime` and
     :class:`~veridist.domain.lifetimes.RightCensoredLifetime` items with
     strictly positive times; the real-valued observation types raise
-    ``TypeError``.
+    ``TypeError``.  Left- or interval-censored observations, truncation
+    windows, ``analytic_weights`` and ``censoring`` other than ``"right"``
+    raise :class:`~veridist.engine.errors.CapabilityError` until fitting for
+    them is available.
 
-    The estimate maximizes the likelihood over ``log(shape)``.  Without
-    censoring the scale for a given shape is the closed form ``mean / shape`` and
-    the profile has a stable closed form; with right censoring the scale is
-    profiled out by an inner search and each censored time contributes the
-    log-survival ``log Q(shape, t / scale)`` from the log-domain incomplete gamma
-    (never ``-inf`` for finite inputs).  The searches run on the times divided by
-    the mean of the exact times, so the estimate is scale-equivariant, and they
-    widen their bracket up to a hard limit.  If an optimum stays on the limit
-    (which is what happens when the likelihood has no maximum, for example under
-    very heavy censoring) the result is ``BOUNDARY_SOLUTION``, never a converged
-    estimate.
+    Estimator: the likelihood is maximized over ``log(shape)``.  Without
+    censoring the scale for a given shape is the closed form
+    ``mean(exact) / shape`` and the profile has a stable closed form (the
+    Stirling series from shape ``8`` on, so the terms do not cancel); the
+    one-dimensional profile is maximized by a deterministic golden-section
+    search over ``log(shape)`` in ``[-6, 6]`` that widens its bracket up to
+    the hard limits ``±20`` (:func:`expand_bracket`).  With right censoring
+    the scale is profiled out by an inner search and each censored time
+    contributes the log-survival ``log Q(shape, t / scale)`` from the
+    log-domain incomplete gamma (never ``-inf`` for finite inputs); the
+    nested search (:func:`maximize_nested`) then maximizes over
+    ``(log(shape), log(scale))``.  All searches run on the times divided by
+    the mean of the exact times, so the estimate is scale-equivariant:
+    ``t -> a * t`` leaves the shape unchanged and multiplies the fitted scale
+    by ``a``.
 
-    ``DEGENERATE_SAMPLE`` is returned when every exact time is identical (this
-    includes a single observation) and no censoring time exceeds it, since the
-    likelihood is then unbounded.
+    Failure taxonomy (exact conditions in :class:`GammaFitFailureCode`):
+    ``EMPTY_SAMPLE`` (nothing admitted), ``NO_OBSERVED_EVENTS`` (no exact
+    observation), ``INVALID_SUPPORT`` (some admitted time is ``0.0``),
+    ``DEGENERATE_SAMPLE`` (all exact times identical and no censoring time
+    above them), ``BOUNDARY_SOLUTION`` (the optimum stayed on the ``±20``
+    hard limit of log-shape or log-scale -- what very heavy censoring
+    reports, since the likelihood then has no maximum) and
+    ``OPTIMIZER_EXHAUSTED`` (an arithmetic error escaped the standardization
+    or the searches).
+
+    Convergence semantics: ``GammaFitSuccess.converged`` is always ``True``
+    because a result that exists only at the edge of the search range is the
+    ``BOUNDARY_SOLUTION`` failure instead.  Failures always report
+    ``converged=False``, ``complete=False`` and ``restart_failures=0``: the
+    searches are deterministic golden-section searches that never restart.
+
+    :param observations: iterable of lifetime observations with strictly
+        positive times; consumed once.
+    :param frequency_weights: optional per-observation repetition counts
+        (non-negative integers); ``None`` means weight one everywhere.  The
+        length must match ``observations``; observations are expanded by
+        exact integer repetition, never by floating-point weighting.
+    :param analytic_weights: reserved; any value other than ``None`` raises
+        ``CapabilityError``.
+    :param censoring: the censoring-semantics keyword; only ``"right"`` is
+        supported (``"left"``/``"interval"`` raise ``CapabilityError``, any
+        other string ``ValueError``).
+    :param truncation: reserved; any value other than ``None`` raises
+        ``CapabilityError``.
+    :returns: :class:`GammaFitSuccess` (interior, converged MLE with
+        ``shape``, ``scale``, ``log_likelihood`` and the counts) or
+        :class:`GammaFitFailure` (one of the six codes above).
+    :raises TypeError: for real-valued observations (``ExactValue`` /
+        ``RightCensoredValue``) or frequency weights that are not
+        non-negative integers.
+    :raises ValueError: when ``frequency_weights`` length mismatches
+        ``observations``, or ``censoring`` is not one of ``"right"``,
+        ``"left"``, ``"interval"``.
+    :raises CapabilityError: for ``analytic_weights``, ``truncation``,
+        ``censoring="left"`` or ``censoring="interval"``.
+
+    Example::
+
+        >>> from veridist import ExactLifetime, RightCensoredLifetime, fit_gamma
+        >>> fit = fit_gamma([ExactLifetime(t) for t in (1.2, 2.5, 3.1, 5.7, 8.3)])
+        >>> round(fit.shape, 4), round(fit.scale, 4)
+        (2.5563, 1.6274)
+        >>> censored = fit_gamma([ExactLifetime(2.0), RightCensoredLifetime(4.0),
+        ...                       RightCensoredLifetime(6.0), ExactLifetime(3.0)])
+        >>> round(censored.shape, 4), round(censored.scale, 4)
+        (2.6286, 2.0137)
+        >>> print(fit_gamma([ExactLifetime(2.0)]).code)
+        DEGENERATE_SAMPLE
     """
 
     values = admitted_observations(
@@ -208,6 +290,7 @@ def fit_gamma(
     events = sum(type(value) is ExactLifetime for value in values)
 
     def failure(code: GammaFitFailureCode) -> GammaFitFailure:
+        """Build the typed failure for ``code`` from the admitted counts."""
         return GammaFitFailure(code, count, events, count - events)
 
     if count == 0:
@@ -246,10 +329,13 @@ def fit_gamma(
             )
 
             def at_log_shape(log_shape: float) -> Callable[[float], float]:
+                """Return the inner log-likelihood function of ``log_scale``
+                at this ``log_shape``."""
                 shape_ = exp(log_shape)
                 constant = (shape_ - 1.0) * sum_exact_logs - events * lgamma(shape_)
 
                 def at_log_scale(log_scale: float) -> float:
+                    """Return the censored log-likelihood at this standardized ``log_scale``."""
                     exact_part = (
                         constant - sum_exact * exp(-log_scale) - events * shape_ * log_scale
                     )

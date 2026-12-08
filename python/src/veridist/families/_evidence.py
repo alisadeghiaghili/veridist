@@ -39,6 +39,7 @@ class FitEvidence:
         censored: tuple[float, ...] = (),
         fixed: tuple[str, ...] = (),
     ) -> None:
+        """Store the admitted values and fixed-parameter names with an empty result cache."""
         self.exact = exact
         self.censored = censored
         self.fixed = fixed
@@ -47,7 +48,15 @@ class FitEvidence:
     def uncertainty(
         self, family: FamilyId, parameters: Mapping[str, float]
     ) -> FitUncertainty | UncertaintyUnavailable:
-        """Return the uncertainty at ``parameters``, computed once per parameter vector."""
+        """Return the uncertainty at ``parameters``, computed once per parameter vector.
+
+        :param family: the family the fit belongs to.
+        :param parameters: the fitted parameters under their canonical names.
+        :returns: the computed :class:`~veridist.families.uncertainty.FitUncertainty`,
+            or an ``UncertaintyUnavailable`` (never an exception) when the
+            observed information cannot be inverted; cached under
+            ``(family, *parameters.values())`` so repeat calls do not recompute.
+        """
 
         key = (family, *parameters.values())
         cached = self._cache.get(key)

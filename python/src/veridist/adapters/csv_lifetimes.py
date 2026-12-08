@@ -1,4 +1,19 @@
-"""Strict sequential CSV lifetime ingestion with no dialect or type inference."""
+"""Strict sequential CSV lifetime ingestion with no dialect or type inference.
+
+The adapter reads exactly one pass of one declared file: the header must be
+the two exact column names the caller declared (no reordering, no extras, no
+duplicates), every record must be two cells -- a time literal matching a
+fixed grammar and the event token ``1`` or ``0`` -- and nothing else is
+inferred: no delimiter sniffing, no dialect detection, no type coercion
+beyond ``float``. Chunks are bounded by retained object-graph bytes (not
+serialized file bytes), delivered in row order with a stable
+``row_start``/``row_stop`` envelope, and the terminal record count parsed
+through EOF is recorded independently of what any consumer does with the
+chunks. Every failure is a :class:`CsvLifetimeAdapterError` from the closed
+engine code taxonomy with a redacted context -- a reason from the fixed
+vocabulary, a lifecycle phase, a mutation status, and at most the failing
+record offset -- never a path, a header cell or a raw value.
+"""
 
 from __future__ import annotations
 
@@ -63,7 +78,14 @@ class CsvAdapterFailurePhase(StrEnum):
 
 
 class CsvBinarySource(Protocol):
-    """A replayable, testable binary source seam."""
+    """A replayable, testable binary source seam.
+
+    The adapter calls ``open_binary`` once per iterator acquisition and
+    ``identity`` before and after the pass to detect mid-read mutation; an
+    implementation that cannot provide an identity makes the adapter fail with
+    ``SOURCE_REVISION_UNAVAILABLE`` rather than skip the check. The local
+    filesystem implementation is :class:`_FilesystemCsvSource`.
+    """
 
     def open_binary(self, path: Path) -> BinaryIO:
         """Open a fresh binary stream for one iterator acquisition."""
@@ -76,6 +98,7 @@ class _FilesystemCsvSource:
     """Private local-file source; its path/identity never enters public output."""
 
     def open_binary(self, path: Path) -> BinaryIO:
+        """Open the file in binary read mode for one acquisition."""
         return path.open("rb")
 
     def identity(self, path: Path) -> object:
@@ -96,12 +119,35 @@ class _FilesystemCsvSource:
 
 @dataclass(frozen=True, slots=True)
 class CsvLifetimeSchema:
-    """Exact names of the two CSV columns accepted by this adapter."""
+    """Exact names of the two CSV columns accepted by this adapter.
+
+    The file's header row must equal ``[time_column, event_observed_column]``
+    in that order: no extra columns, no reordering, no duplicates, and no
+    case or whitespace folding.
+
+    :param time_column: the header cell naming the time column.
+    :param event_observed_column: the header cell naming the event column.
+    :raises ValueError: when either name is not a non-empty string, or the
+        two names are equal.
+
+    Example::
+
+        >>> from veridist.adapters.csv_lifetimes import CsvLifetimeSchema
+        >>> schema = CsvLifetimeSchema("time", "event_observed")
+        >>> schema.time_column
+        'time'
+        >>> try:
+        ...     CsvLifetimeSchema("time", "time")
+        ... except ValueError as error:
+        ...     print(error)
+        CSV column names must be distinct
+    """
 
     time_column: str
     event_observed_column: str
 
     def __post_init__(self) -> None:
+        """Require two distinct non-empty built-in strings."""
         for value in (self.time_column, self.event_observed_column):
             if not isinstance(value, str) or not value:
                 raise ValueError("CSV column names must be non-empty strings")
@@ -111,12 +157,33 @@ class CsvLifetimeSchema:
 
 @dataclass(frozen=True, slots=True)
 class CsvLifetimeLimits:
-    """Logical retained-payload limits for sequential CSV delivery."""
+    """Logical retained-payload limits for sequential CSV delivery.
+
+    Both counts are CPython retained object-graph bytes -- the memory a chunk
+    and its parsed observations retain while buffered, as measured by
+    :func:`retained_object_graph_bytes` -- not serialized file bytes and not
+    process RSS.
+
+    :param chunk_bytes: the maximum retained bytes of one delivered chunk.
+    :param max_inflight_bytes: the maximum retained bytes buffered at once;
+        must cover at least one chunk.
+    :raises TypeError: when either value is not a built-in integer (``bool``
+        is refused).
+    :raises ValueError: when either value is not positive, or
+        ``max_inflight_bytes`` is smaller than ``chunk_bytes``.
+
+    Example::
+
+        >>> from veridist.adapters.csv_lifetimes import CsvLifetimeLimits
+        >>> CsvLifetimeLimits.default()
+        CsvLifetimeLimits(chunk_bytes=65536, max_inflight_bytes=65536)
+    """
 
     chunk_bytes: int
     max_inflight_bytes: int
 
     def __post_init__(self) -> None:
+        """Require two positive built-in integers with inflight covering one chunk."""
         for value in (self.chunk_bytes, self.max_inflight_bytes):
             if isinstance(value, bool) or not isinstance(value, int):
                 raise TypeError("CSV byte limits must be built-in integers")
@@ -139,7 +206,47 @@ class CsvLifetimeLimits:
 
 
 class CsvLifetimeAdapterError(EngineContractError):
-    """Typed redacted adapter failure from the closed engine code taxonomy."""
+    """Typed redacted adapter failure from the closed engine code taxonomy.
+
+    The public context carries only ``reason`` -- one of the fixed vocabulary
+    ``open_failed``, ``invalid_utf8``, ``header_missing``, ``header_duplicate``,
+    ``header_columns_mismatch``, ``blank_record``, ``malformed_record``,
+    ``invalid_time``, ``invalid_event_token``, ``record_too_large``,
+    ``source_mutated``, ``identity_unavailable`` -- and, for row-level
+    failures, the zero-based ``record_offset``. A path, a header cell or a raw
+    value never enters the context.
+
+    :param code: a :class:`~veridist.engine.errors.FailureCode` from the CSV
+        taxonomy: ``SOURCE_OPEN_FAILED``, ``SOURCE_DECODE_FAILED``,
+        ``SOURCE_SCHEMA_INVALID``, ``SOURCE_ROW_INVALID``, ``CHUNK_TOO_LARGE``,
+        ``SOURCE_REVISION_MISMATCH`` or ``SOURCE_REVISION_UNAVAILABLE``.
+    :param reason: the redacted reason token; must be in the vocabulary above.
+    :param phase: the lifecycle phase the failure belongs to; defaults to
+        :attr:`CsvAdapterFailurePhase.PREFLIGHT`.
+    :param mutation_status: the source's identity-verification status;
+        defaults to :attr:`~veridist.engine.provenance.SourceMutationStatus.NOT_CHECKED`.
+    :param record_offset: the zero-based offset of the failing record, when
+        the failure is row-level.
+    :raises ValueError: when ``code`` or ``reason`` is outside its closed
+        vocabulary, or ``record_offset`` is negative.
+    :raises TypeError: when ``phase`` or ``mutation_status`` is not its exact
+        enum type, or ``record_offset`` is not an integer (``bool`` refused).
+
+    Example::
+
+        >>> from veridist.adapters.csv_lifetimes import (
+        ...     CsvAdapterFailurePhase,
+        ...     CsvLifetimeAdapterError,
+        ... )
+        >>> from veridist.engine.errors import FailureCode
+        >>> error = CsvLifetimeAdapterError(
+        ...     FailureCode.SOURCE_ROW_INVALID, reason="invalid_time"
+        ... )
+        >>> error.code.value
+        'SOURCE_ROW_INVALID'
+        >>> error.phase is CsvAdapterFailurePhase.PREFLIGHT
+        True
+    """
 
     def __init__(
         self,
@@ -150,6 +257,7 @@ class CsvLifetimeAdapterError(EngineContractError):
         mutation_status: SourceMutationStatus = SourceMutationStatus.NOT_CHECKED,
         record_offset: int | None = None,
     ) -> None:
+        """Validate the closed vocabularies and assemble the redacted context."""
         if code not in _CSV_FAILURE_CODES:
             raise ValueError("unsupported CSV adapter failure code")
         if reason not in _REASONS:
@@ -173,8 +281,14 @@ class CsvLifetimeAdapterError(EngineContractError):
         super().__init__(code, context)
 
     def with_mutation_status(self, status: SourceMutationStatus) -> CsvLifetimeAdapterError:
-        """Return a fresh error carrying a later identity-verification fact."""
+        """Return a fresh error carrying a later identity-verification fact.
 
+        :param status: the mutation status learned after the failure was
+            first recorded (for example ``VERIFIED_UNCHANGED`` once the
+            before/after identity snapshots agree).
+        :returns: a new :class:`CsvLifetimeAdapterError` with the same code,
+            reason, phase and record offset, and the new ``status``.
+        """
         offset = self.context.get("record_offset")
         return CsvLifetimeAdapterError(
             self.code,
@@ -187,13 +301,40 @@ class CsvLifetimeAdapterError(EngineContractError):
 
 @dataclass(frozen=True, slots=True)
 class CsvLifetimeChunk:
-    """One bounded parsed chunk with no raw CSV cells or source path."""
+    """One bounded parsed chunk with no raw CSV cells or source path.
+
+    :param envelope: the chunk's stable identity and retained-byte accounting;
+        an exact :class:`~veridist.engine.delivery.ChunkEnvelope`.
+    :param observations: the parsed records in row order, a tuple of
+        :class:`~veridist.domain.lifetimes.ExactLifetime` or
+        :class:`~veridist.domain.lifetimes.RightCensoredLifetime`.
+    :param retained_payload_bytes: the chunk's measured retained graph size;
+        must equal ``envelope.byte_size``.
+    :raises TypeError: when any field has the wrong exact type, or an
+        observation is not one of the two lifetime types.
+    :raises ValueError: when ``retained_payload_bytes`` is not positive, the
+        envelope's row range does not match the observations, or the envelope's
+        byte size does not equal ``retained_payload_bytes``.
+
+    Example::
+
+        >>> from veridist.adapters.csv_lifetimes import CsvLifetimeChunk
+        >>> from veridist.domain.lifetimes import ExactLifetime
+        >>> from veridist.engine.delivery import ChunkEnvelope
+        >>> envelope = ChunkEnvelope(
+        ...     "src_0123456789abcdef0123456789abcdef", "chk_" + "0" * 32, 0, 0, 1, 64
+        ... )
+        >>> chunk = CsvLifetimeChunk(envelope, (ExactLifetime(1.0),), 64)
+        >>> chunk.envelope.row_count
+        1
+    """
 
     envelope: ChunkEnvelope
     observations: tuple[LifetimeObservation, ...]
     retained_payload_bytes: int
 
     def __post_init__(self) -> None:
+        """Enforce the exact types, the row-range agreement and the byte agreement."""
         if type(self.envelope) is not ChunkEnvelope:
             raise TypeError("envelope must be ChunkEnvelope")
         if type(self.observations) is not tuple:
@@ -215,11 +356,29 @@ class CsvLifetimeChunk:
 
 
 def retained_object_graph_bytes(value: object) -> int:
-    """Return closed owned-object accounting for a chunk's retained graph."""
+    """Return closed owned-object accounting for a chunk's retained graph.
+
+    Walks the object once by identity, counting ``sys.getsizeof`` of every
+    owned tuple slot and dataclass field it reaches and nothing else: shared
+    or referenced objects outside the chunk (modules, classes, interned
+    singletons) are never counted, so the number is a closed budget for the
+    chunk, not a process measurement.
+
+    :param value: the object whose retained graph to account for -- typically
+        a :class:`CsvLifetimeChunk`.
+    :returns: the total owned graph size in bytes.
+
+    Example::
+
+        >>> from veridist.adapters.csv_lifetimes import retained_object_graph_bytes
+        >>> retained_object_graph_bytes((1, 2)) >= retained_object_graph_bytes(())
+        True
+    """
 
     seen: set[int] = set()
 
     def visit(item: object) -> int:
+        """Account one owned object, recursing into tuples and dataclass fields."""
         identity = id(item)
         if identity in seen:
             return 0
@@ -238,7 +397,30 @@ def retained_object_graph_bytes(value: object) -> int:
 
 @dataclass(frozen=True, slots=True)
 class CsvLifetimeAdapter:
-    """Family-neutral strict CSV source with replayable sequential chunks."""
+    """Family-neutral strict CSV source with replayable sequential chunks.
+
+    One adapter instance is contracted to exactly one source pass: the pass
+    enforcer reserves the single allowed pass before the file is even opened,
+    so a second :meth:`iter_chunks` acquisition is refused without a second
+    open or a hidden retry. Delivery is bounded, ordered and self-verifying:
+    chunks carry a stable ``(row_start, row_stop)`` range and a measured
+    retained-byte size, and the terminal record count parsed through EOF is
+    recorded independently of what any consumer does with the chunks.
+
+    :param path: the CSV file; a ``pathlib.Path``, ``str`` or
+        ``os.PathLike[str]``.
+    :param schema: the exact two column names the header must declare.
+    :param source_id: the opaque ``src_`` pseudonym every envelope carries.
+    :param limits: the retained-payload byte limits for delivery.
+    :param opener: an optional test seam implementing :class:`CsvBinarySource`;
+        ``None`` reads the local filesystem.
+    :raises TypeError: when any field has the wrong exact type, or ``opener``
+        does not define ``open_binary`` and ``identity``.
+    :raises ValueError: when a schema or limits field violates its own
+        contract.
+
+    See :meth:`iter_chunks` for the failure taxonomy and a worked example.
+    """
 
     path: Path | str | os.PathLike[str]
     schema: CsvLifetimeSchema
@@ -255,6 +437,12 @@ class CsvLifetimeAdapter:
     _tuple_slot_bytes: int = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        """Normalize the path, validate every field and precompute the size caches.
+
+        The conservative per-record chunk-size caches are built here once, and
+        the value-independence of the retained lifetime-object sizes is
+        asserted against sampled floats before anything relies on it.
+        """
         if not isinstance(self.path, Path):
             if isinstance(self.path, str | os.PathLike):
                 object.__setattr__(self, "path", Path(self.path))
@@ -379,7 +567,75 @@ class CsvLifetimeAdapter:
         )
 
     def iter_chunks(self) -> Iterator[CsvLifetimeChunk]:
-        """Parse one fresh source pass into bounded, ordered lifetime chunks."""
+        """Parse one fresh source pass into bounded, ordered lifetime chunks.
+
+        The generator reserves the single allowed pass, opens the source
+        exactly once, validates the header against the declared schema, parses
+        every record under the strict grammar, and yields chunks whose
+        retained size was measured -- never estimated -- at each boundary. The
+        source's identity snapshot is compared before and after the pass, so a
+        file that mutated mid-read fails with ``SOURCE_REVISION_MISMATCH`` and
+        ``MISMATCH_DETECTED``; a row-level failure is raised only after that
+        re-check, carrying ``VERIFIED_UNCHANGED`` when the snapshots agree.
+
+        :returns: an iterator of :class:`CsvLifetimeChunk` in row order; the
+            final chunk may be shorter than the byte limit.
+        :raises CsvLifetimeAdapterError: every failure in the closed
+            taxonomy: ``SOURCE_OPEN_FAILED`` (the file cannot be opened),
+            ``SOURCE_SCHEMA_INVALID`` (header missing, duplicated, or not the
+            exact declared columns), ``SOURCE_ROW_INVALID`` (malformed record,
+            blank record before EOF, bad time literal or bad event token),
+            ``CHUNK_TOO_LARGE`` (one record alone exceeds ``limits.chunk_bytes``),
+            ``SOURCE_REVISION_MISMATCH`` (the file mutated during the pass),
+            or ``SOURCE_REVISION_UNAVAILABLE`` (the identity snapshot could
+            not be taken). Each carries the redacted reason, phase, mutation
+            status and, for row failures, the record offset.
+        :raises TypeError: when the opener returns a stream that is not binary
+            readable.
+
+        Example::
+
+            >>> import tempfile
+            >>> from pathlib import Path
+            >>> from veridist.adapters.csv_lifetimes import (
+            ...     CsvLifetimeAdapter,
+            ...     CsvLifetimeAdapterError,
+            ...     CsvLifetimeLimits,
+            ...     CsvLifetimeSchema,
+            ... )
+            >>> from veridist.engine.provenance import PublicSourceId
+            >>> source_id = PublicSourceId("src_0123456789abcdef0123456789abcdef")
+            >>> with tempfile.TemporaryDirectory() as directory:
+            ...     path = Path(directory) / "lifetimes.csv"
+            ...     _ = path.write_text("time,event_observed\\n1.0,1\\n2.5,0\\n", encoding="utf-8")
+            ...     adapter = CsvLifetimeAdapter(
+            ...         path,
+            ...         CsvLifetimeSchema("time", "event_observed"),
+            ...         source_id,
+            ...         CsvLifetimeLimits(4096, 4096),
+            ...     )
+            ...     chunks = list(adapter.iter_chunks())
+            >>> [chunk.envelope.row_count for chunk in chunks]
+            [2]
+            >>> chunks[0].observations[0].time == 1.0
+            True
+            >>> chunks[0].retained_payload_bytes <= 4096
+            True
+            >>> with tempfile.TemporaryDirectory() as directory:
+            ...     bad = Path(directory) / "bad.csv"
+            ...     _ = bad.write_text("time,event_observed\\n1,maybe\\n", encoding="utf-8")
+            ...     bad_adapter = CsvLifetimeAdapter(
+            ...         bad,
+            ...         CsvLifetimeSchema("time", "event_observed"),
+            ...         source_id,
+            ...         CsvLifetimeLimits(4096, 4096),
+            ...     )
+            ...     try:
+            ...         list(bad_adapter.iter_chunks())
+            ...     except CsvLifetimeAdapterError as error:
+            ...         print(error.code.value, error.context["reason"])
+            SOURCE_ROW_INVALID invalid_event_token
+        """
 
         # Reserve before opening: a second acquisition is rejected without a
         # second source open or a hidden retry.
@@ -459,6 +715,7 @@ class CsvLifetimeAdapter:
             raise translated
 
     def _read_header(self, reader: Iterator[list[str]]) -> list[str]:
+        """Read the header row, or fail with ``header_missing`` on an empty file."""
         failure: CsvLifetimeAdapterError | None = None
         try:
             return next(reader)
@@ -472,6 +729,12 @@ class CsvLifetimeAdapter:
         raise failure
 
     def _validate_header(self, header: list[str]) -> None:
+        """Require the exact declared columns: no duplicates, no extras, exact order.
+
+        :raises CsvLifetimeAdapterError: ``header_duplicate`` when a name
+            repeats, ``header_columns_mismatch`` when the header is not
+            ``[time_column, event_observed_column]``.
+        """
         if len(header) != len(set(header)):
             raise CsvLifetimeAdapterError(
                 FailureCode.SOURCE_SCHEMA_INVALID,
@@ -488,6 +751,15 @@ class CsvLifetimeAdapter:
     def _read_chunks(
         self, reader: Iterator[list[str]]
     ) -> Generator[CsvLifetimeChunk, None, CsvLifetimeAdapterError | None]:
+        """Parse records into bounded chunks, deferring one row-level failure to EOF.
+
+        A blank record is only valid as the very last thing in the file; its
+        offset stays undecided until a later row proves it was not trailing or
+        the reader reaches EOF. The first row-level failure is recorded and
+        the parse continues to EOF -- so the terminal record count stays
+        honest about what was really read -- and the failure is returned, not
+        raised, for :meth:`iter_chunks` to raise after the identity re-check.
+        """
         records: list[LifetimeObservation] = []
         record_bytes = 0
         start = 0
@@ -606,6 +878,12 @@ class CsvLifetimeAdapter:
         )
 
     def _parse_row(self, row: list[str], record_offset: int) -> LifetimeObservation:
+        """Parse one two-cell record into an exact or right-censored observation.
+
+        :raises CsvLifetimeAdapterError: ``malformed_record`` when the record
+            is not exactly two cells, ``invalid_event_token`` when the event
+            cell is neither ``"1"`` nor ``"0"``.
+        """
         # Blank records are intercepted by `_read_chunks` before this is
         # called, because a blank record's validity depends on whether it is
         # the last row in the file -- something only the caller's loop, not
@@ -665,6 +943,13 @@ class CsvLifetimeAdapter:
         start: int,
         sequence: int,
     ) -> CsvLifetimeChunk:
+        """Assemble one chunk with its exact measured retained size.
+
+        The envelope's ``byte_size`` and the chunk's ``retained_payload_bytes``
+        are both set to the measured graph size, and the measurement is taken
+        once more so a size change that alters the graph converges before the
+        chunk is emitted.
+        """
         stop = start + len(observations)
         envelope = ChunkEnvelope(
             source_id=self.source_id.value,
@@ -692,6 +977,7 @@ class CsvLifetimeAdapter:
 
 
 def _chunk_id(source_id: PublicSourceId, start: int, stop: int) -> str:
+    """Derive the deterministic ``chk_`` chunk id from the source id and row range."""
     digest = hashlib.sha256(f"{source_id.value}:{start}:{stop}".encode("ascii")).hexdigest()
     value = f"chk_{digest[:32]}"
     assert _CHUNK_ID.fullmatch(value) is not None
@@ -705,6 +991,16 @@ def _identity_or_failure(
     phase: CsvAdapterFailurePhase = CsvAdapterFailurePhase.PREFLIGHT,
     binary: BinaryIO | None = None,
 ) -> tuple[object | None, CsvLifetimeAdapterError | None]:
+    """Take the source's identity snapshot, or translate the failure to a typed error.
+
+    For the built-in filesystem source with an open handle, the identity comes
+    from ``os.fstat`` on that handle, not a second path lookup that could race
+    the open.
+
+    :returns: ``(identity, None)`` on success, or ``(None, error)`` with a
+        ``SOURCE_REVISION_UNAVAILABLE`` / ``identity_unavailable`` failure
+        when the snapshot raises ``OSError`` or comes back ``None``.
+    """
     try:
         # For the built-in filesystem source the initial identity comes from the
         # opened handle, not a second path lookup that could race the open.

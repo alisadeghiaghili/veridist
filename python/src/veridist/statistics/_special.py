@@ -37,7 +37,27 @@ _TRIGAMMA_COEFFICIENTS: Final = (
 
 
 def _shifted(x: float) -> tuple[float, tuple[float, ...]]:
-    """Return ``(x + m, (x, x + 1, ..., x + m - 1))`` with ``x + m >= _ASYMPTOTIC_FROM``."""
+    """Return ``(x + m, (x, x + 1, ..., x + m - 1))`` with ``x + m >= _ASYMPTOTIC_FROM``.
+
+    The recurrence terms below the asymptotic threshold, in evaluation order.  The
+    step count is fixed by the threshold, never by ``x``: a large argument shifts by
+    zero steps (``_shifted(25.0)`` returns ``x`` unchanged), so a call at any
+    magnitude stays millisecond-fast.  Pinned exactly by
+    ``tests/unit/test_special_shift_probes.py``.
+
+    :param x: the evaluation point (any float; positivity is the caller's contract).
+    :returns: the shifted point ``x + m`` and the tuple of the ``m`` recurrence
+        terms ``x, x + 1, ..., x + m - 1`` (empty when ``x >= _ASYMPTOTIC_FROM``).
+
+    Example::
+
+        >>> from veridist.statistics._special import _shifted
+        >>> top, below = _shifted(1.0)
+        >>> top, len(below), below[:2]
+        (21.0, 20, (1.0, 2.0))
+        >>> _shifted(25.0)
+        (25.0, ())
+    """
 
     steps = max(0, int(_ASYMPTOTIC_FROM - x) + 1)
     return x + steps, tuple(x + index for index in range(steps))
@@ -46,8 +66,26 @@ def _shifted(x: float) -> tuple[float, tuple[float, ...]]:
 def digamma(x: float) -> float:
     """Return the digamma function ``psi(x) = d/dx log Gamma(x)`` for ``x > 0``.
 
-    Evaluated by the recurrence up to ``x >= 20`` followed by the asymptotic
-    series; the relative error is at the level of binary64 rounding.
+    Evaluated by the recurrence ``psi(x) = psi(x + 1) - 1 / x`` up to
+    ``x >= 20`` followed by the asymptotic series; the absolute error against
+    40-digit ``mpmath`` is at most ``1e-13 * max(|psi(x)|, 1)``
+    (``tests/reference/test_uncertainty_reference.py``).  Pure Python and
+    deterministic: the same input always gives the same bits.
+
+    :param x: float — the evaluation point; must be strictly positive (there is no
+        value at zero, and negative arguments are not on the defined domain here).
+    :returns: float — ``psi(x)``.
+    :raises ValueError: when ``x`` is not greater than zero; never returns NaN.
+
+    Example::
+
+        >>> from veridist.statistics._special import digamma
+        >>> round(digamma(1.0), 6)   # -Euler gamma
+        -0.577216
+        >>> digamma(0.0)
+        Traceback (most recent call last):
+            ...
+        ValueError: digamma is defined here only for x > 0
     """
 
     if not x > 0.0:
@@ -68,8 +106,23 @@ def trigamma(x: float) -> float:
 
     Evaluated by the recurrence ``psi'(x) = psi'(x + 1) + 1 / x^2`` up to
     ``x >= 20`` followed by the asymptotic series
-    ``1/x + 1/(2 x^2) + sum B_2k / x^(2k+1)``; the relative error is at the level
-    of binary64 rounding.
+    ``1/x + 1/(2 x^2) + sum B_2k / x^(2k+1)``; the absolute error against 40-digit
+    ``mpmath`` is at most ``1e-13`` of the value (``tests/reference/
+    test_uncertainty_reference.py``).  Pure Python and deterministic.
+
+    :param x: float — the evaluation point; must be strictly positive.
+    :returns: float — ``psi'(x)``, always positive (the log-Gamma is convex).
+    :raises ValueError: when ``x`` is not greater than zero; never returns NaN.
+
+    Example::
+
+        >>> from veridist.statistics._special import trigamma
+        >>> round(trigamma(1.0), 6)   # pi**2 / 6
+        1.644934
+        >>> trigamma(-1.0)
+        Traceback (most recent call last):
+            ...
+        ValueError: trigamma is defined here only for x > 0
     """
 
     if not x > 0.0:

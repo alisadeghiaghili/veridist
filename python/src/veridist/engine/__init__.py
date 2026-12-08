@@ -1,4 +1,27 @@
-"""The v1 fitting-engine public surface."""
+"""The v1 fitting-engine public surface.
+
+This package re-exports the complete execution-contract runtime: the typed
+failure taxonomy (:mod:`veridist.engine.errors`, whose :class:`FailureCode`
+docstring documents every code and its exact trigger), chunk identity and
+bounded buffering (:mod:`veridist.engine.delivery`), immutable coverage and
+outcome classification (:mod:`veridist.engine.outcome`), the checkpoint
+store contract and its in-memory/SQLite implementations
+(:mod:`veridist.engine.checkpoint`), preflight source planning
+(:mod:`veridist.engine.data_source`), sequential logical-once retry
+(:mod:`veridist.engine.retry`), strict resume validation
+(:mod:`veridist.engine.resume`), stream-source adapters
+(:mod:`veridist.engine.streaming`), lazy pass budgets
+(:mod:`veridist.engine.pass_budget`) and execution provenance
+(:mod:`veridist.engine.provenance`).
+
+Example::
+
+    >>> from veridist.engine import FailureCode, FailureStage, OutcomeStatus
+    >>> FailureCode.BUFFER_TIMEOUT.value
+    'BUFFER_TIMEOUT'
+    >>> (FailureStage.DELIVERY.value, OutcomeStatus.PARTIAL.value)
+    ('delivery', 'partial')
+"""
 
 from veridist.engine.checkpoint import (
     CheckpointCommitUncertain,

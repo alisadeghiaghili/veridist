@@ -91,8 +91,14 @@ from veridist.scale._planner import PassLedger, PassRole
 from veridist.scale._sources import DEFAULT_MAX_ROWS, BatchReader, Partition, Source
 
 GOF_PASS_BUDGET_DEFAULT: Final = 1
+"""The inference pass budget of the one GOF pass unless the caller gives one."""
+
 GOF_PASSES: Final = 1
+"""The number of passes :func:`large_n_gof` reads: the source is read once."""
+
 DEFAULT_BIN_EXPONENT: Final = 12
+"""The ``k`` of the ``2**k`` bins unless the caller gives one (4096 bins)."""
+
 MIN_BIN_EXPONENT: Final = 1
 MAX_BIN_EXPONENT: Final = 20
 """The number of bins is ``2**k`` for ``k`` from ``MIN_BIN_EXPONENT`` to ``MAX_BIN_EXPONENT``."""
@@ -114,8 +120,13 @@ class GofDecision(StrEnum):
     """What the enclosure says about a threshold on the Kolmogorov-Smirnov distance."""
 
     PASS = "PASS"
+    """``ks_upper <= threshold``: the distance is certainly within the threshold."""
+
     FAIL = "FAIL"
+    """``ks_lower > threshold``: the distance is certainly beyond the threshold."""
+
     INCONCLUSIVE = "INCONCLUSIVE"
+    """The interval contains the threshold; a larger number of bins can resolve it."""
 
 
 def cdf_error_bound(family: FamilyId, parameters: Mapping[str, float]) -> float:
@@ -127,6 +138,13 @@ def cdf_error_bound(family: FamilyId, parameters: Mapping[str, float]) -> float:
     shape, the logarithm of a lognormal is divided by its sigma, the incomplete gamma ratio loses
     about ``shape`` units in the exponent of its prefactor) with a margin of more than ten, and the
     reference tests check it against ``mpmath`` on grids of parameters and of probabilities.
+
+    Example (the bound of the exponential family is a constant):
+
+        >>> from veridist.families.registry import FamilyId
+        >>> from veridist.scale._gof import cdf_error_bound
+        >>> cdf_error_bound(FamilyId.EXPONENTIAL, {})
+        3.552713678800501e-15
     """
 
     if (
@@ -147,6 +165,14 @@ def cdf_error_bound(family: FamilyId, parameters: Mapping[str, float]) -> float:
 
 
 def bin_count(exponent: int) -> int:
+    """The number of bins of a ``2**exponent`` partition of ``[0, 1)``.
+
+    Example::
+
+        >>> from veridist.scale._gof import bin_count
+        >>> bin_count(3)
+        8
+    """
     return 1 << exponent
 
 
@@ -178,6 +204,11 @@ class PitCounts:
     __slots__ = ("count", "counts", "exponent")
 
     def __init__(self, exponent: int) -> None:
+        """An empty accumulator of ``2 B - 1`` region counts for ``2**exponent`` bins.
+
+        :param exponent: the bin exponent ``k``; the region count is ``2 * 2**k - 1``
+            (one region per bin plus one strip per interior edge).
+        """
         np = numpy_module()
         self.exponent = exponent
         self.count = 0
@@ -267,6 +298,16 @@ class PitJob:
     error: float
 
     def run(self, source: BatchReader, partition: Partition, max_rows: int) -> bytes:
+        """Fold one partition into the region counts of the fitted distribution function.
+
+        :param source: the reader of the partition.
+        :param partition: the partition to read.
+        :param max_rows: the largest batch the reader may yield.
+        :returns: the canonical :meth:`PitCounts.to_bytes` of the folded counts.
+        :raises ScaleInferenceError: with ``GOF_NOT_REPRESENTABLE`` when the fitted
+            distribution function is not a probability at some observation (including
+            a kernel that cannot be evaluated there).
+        """
         from veridist.statistics.distributions import cdf
 
         np = numpy_module()
@@ -283,12 +324,19 @@ class PitJob:
         return part.to_bytes()
 
     def restore(self, data: bytes) -> PitCounts:
+        """The counts of :meth:`run` output, checked against this job's exponent."""
         return PitCounts.from_bytes(data, self.exponent)
 
     def identity(self) -> PitCounts:
+        """The identity of the fold: empty counts of this job's exponent."""
         return PitCounts(self.exponent)
 
     def checkpoint_key(self) -> tuple[object, ...]:
+        """The canonical record that fixes the job: family, parameters, bins, error.
+
+        Two runs share a stored partition state only under the same key, so a
+        checkpoint is never replayed under different fitted parameters.
+        """
         return (
             "pit",
             PIT_TAG,
@@ -316,6 +364,11 @@ class Enclosure:
 
 
 def _outward(numerator: int, denominator: int, *, up: bool) -> float:
+    """``numerator / denominator`` pushed one ulp outward, capped at ``[0, 1]``.
+
+    The division is correctly rounded; the ``nextafter`` makes the enclosure honest:
+    an upper bound never rounds down and a lower bound never rounds up.
+    """
     value = numerator / denominator
     return min(nextafter(value, 2.0), 1.0) if up else max(nextafter(value, -1.0), 0.0)
 
@@ -327,6 +380,17 @@ def enclose(counts: Any, rows: int, exponent: int) -> Enclosure:
     Kolmogorov-Smirnov bounds is in exact integers (``rows * B`` is below ``MAX_PRODUCT``); each
     bound is one correctly rounded division pushed outward by one unit in the last place.
     ``ValueError`` for fewer than two bins or a non-positive ``rows``.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale._gof import enclose
+        >>> # four rows: two in the first bin, two in the second, four bins
+        >>> result = enclose(np.array([2, 0, 2, 0, 0, 0, 0], dtype=np.int64), 4, 2)
+        >>> (round(result.ks_lower, 3), round(result.ks_upper, 3))
+        (0.5, 0.75)
+        >>> (round(result.tv_lower, 3), round(result.tv_upper, 3), result.strip_rows)
+        (0.5, 0.5, 0)
     """
 
     if exponent < MIN_BIN_EXPONENT:
@@ -374,7 +438,26 @@ def enclose(counts: Any, rows: int, exponent: int) -> Enclosure:
 
 
 def decide(enclosure: Enclosure, threshold: float | None) -> GofDecision | None:
-    """The decision on ``threshold``: ``None`` without one."""
+    """The decision on ``threshold``: ``None`` without one.
+
+    ``PASS`` when ``ks_upper <= threshold`` (certainly within), ``FAIL`` when
+    ``ks_lower > threshold`` (certainly beyond), ``INCONCLUSIVE`` when the interval
+    contains the threshold. No wording of acceptance or rejection of the model
+    follows from any of them; the threshold is the caller's.
+
+    Example::
+
+        >>> from veridist.scale._gof import Enclosure, GofDecision, decide
+        >>> enclosure = Enclosure(0.01, 0.02, 0.0, 0.0, 0)
+        >>> decide(enclosure, 0.03) is GofDecision.PASS
+        True
+        >>> decide(enclosure, 0.015) is GofDecision.INCONCLUSIVE
+        True
+        >>> decide(enclosure, 0.005) is GofDecision.FAIL
+        True
+        >>> decide(enclosure, None) is None
+        True
+    """
 
     if threshold is None:
         return None
@@ -413,6 +496,11 @@ class LargeNGof:
 
 
 def _checked_threshold(threshold: object) -> float | None:
+    """Validate the caller's threshold: ``None``, or a built-in float in ``[0, 1]``.
+
+    :raises TypeError: for a threshold that is not a float or ``None``.
+    :raises ValueError: for a float outside ``[0, 1]``.
+    """
     if threshold is None:
         return None
     if type(threshold) is not float:
@@ -447,6 +535,16 @@ def large_n_gof(
     be evaluated there) and ``GOF_RESOLUTION_UNSUPPORTED`` when its error is too large for that many
     bins; ``ScaleSourceError`` with ``PARTITION_CHANGED`` when the source has another number of rows
     than the fit read.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale import NumpySource, fit, large_n_gof
+        >>> values = np.sort(np.random.default_rng(7).weibull(2.5, size=120) * 3.0)
+        >>> result = fit(NumpySource(values), "weibull_min")
+        >>> report = large_n_gof(NumpySource(values), result, bin_exponent=8, threshold=0.1)
+        >>> (report.rows, report.bins, report.decision.value)
+        (120, 256, 'PASS')
     """
 
     fit = getattr(result, "fit", None)
@@ -485,6 +583,7 @@ def large_n_gof(
     state = result.scale.state
 
     def work(ledger: PassLedger, reader: Source, engine: PassEngine) -> PitCounts:
+        """The one pass: fold every partition, and refuse a source with other rows."""
         partitions = tuple(ledger.begin(PassRole.GOF, 1))
         total: PitCounts = engine.run(reader, partitions, job)
         if total.count != rows:

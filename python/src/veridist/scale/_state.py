@@ -4,6 +4,32 @@ A *state* is an immutable value that summarises a multiset of observations.
 Updating with a batch or merging with a compatible state returns a new state;
 the result depends only on the multiset of observations, never on their order,
 their batching or the merge tree. Equal states have equal canonical bytes.
+
+This module supplies the two layers every scale state is built from.
+:class:`MergeableState` is the protocol a state type provides: the identity
+``empty()``, the pure ``update(batch)`` and ``merge(other)``, the derived
+``finalize()``, and the canonical, versioned ``to_bytes()`` / ``from_bytes()``
+pair. :class:`ExactSumsState` is the base implementation for the states of the
+engine: an observation count and one exact integer sum per term, in units of
+``2**-1074``, so every sum is exact and a state depends on the multiset of its
+observations only.
+
+The invariance contract. Because every sum is an exact integer and the
+canonical bytes encode the exact totals and not how they were accumulated, the
+state bytes and their digest are bit-identical for every batch size, every
+partitioning, every arrival order and every executor within one numeric
+environment; across environments they agree within the reproducibility tolerance
+of the estimate. The observation count is capped at ``2**64 - 1``
+(``MAX_OBSERVATION_COUNT``); exceeding it is
+:class:`~veridist.scale._errors.ScaleStateError` with
+``OBSERVATION_LIMIT_EXCEEDED``, never a wraparound.
+
+The bytes. ``to_bytes()`` is a canonical frame — the state tag, the schema
+version, the count and each exact sum — and ``from_bytes()`` restores a state of
+the same type, refusing an unknown version, another tag, truncated or altered
+bytes with ``STATE_TAG_MISMATCH``, ``STATE_VERSION_UNSUPPORTED`` or
+``STATE_BYTES_INVALID``; it never migrates a format. A state is an integrity
+record, not an authentication.
 """
 
 from __future__ import annotations
@@ -35,31 +61,80 @@ class MergeableState(Protocol[ResultT_co]):
     * ``finalize()`` returns the sufficient statistics derived from the state.
     * ``to_bytes()`` is canonical and versioned; ``from_bytes`` restores a state
       of the same type and refuses unknown versions without migrating them.
+
+    The concrete states of the engine are :class:`~veridist.scale._state.ExactSumsState`
+    subclasses and the pilot states of :mod:`veridist.scale._pilot`; the example
+    below uses one of the latter to show the identities on a small array.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale._pilot import GumbelPilotState
+        >>> a = GumbelPilotState.empty().update(np.array([1.0, 2.0]))
+        >>> b = GumbelPilotState.empty().update(np.array([3.0, 4.0]))
+        >>> a.merge(b) == b.merge(a)  # merge is commutative
+        True
+        >>> whole = GumbelPilotState.empty().update(np.array([1.0, 2.0, 3.0, 4.0]))
+        >>> a.merge(b) == whole  # merging the parts equals the whole
+        True
+        >>> a.merge(GumbelPilotState.empty()) == a  # empty is the identity
+        True
+        >>> GumbelPilotState.from_bytes(a.to_bytes()) == a  # canonical bytes round-trip
+        True
     """
 
     STATE_TAG: ClassVar[str]
     SCHEMA_VERSION: ClassVar[int]
 
     @property
-    def count(self) -> int: ...
+    def count(self) -> int:
+        """The number of observations the state holds."""
+        ...
 
     @classmethod
-    def empty(cls) -> Self: ...
+    def empty(cls) -> Self:
+        """The identity state: no observation; merging it into another changes nothing."""
+        ...
 
-    def update(self, batch: object) -> Self: ...
+    def update(self, batch: object) -> Self:
+        """A new state with one more batch of float64 observations added."""
+        ...
 
-    def merge(self, other: Self) -> Self: ...
+    def merge(self, other: Self) -> Self:
+        """A new state combining two compatible states exactly."""
+        ...
 
-    def finalize(self) -> ResultT_co: ...
+    def finalize(self) -> ResultT_co:
+        """The sufficient statistics derived from the state."""
+        ...
 
-    def to_bytes(self) -> bytes: ...
+    def to_bytes(self) -> bytes:
+        """The canonical, versioned bytes of the state."""
+        ...
 
     @classmethod
-    def from_bytes(cls, data: object) -> Self: ...
+    def from_bytes(cls, data: object) -> Self:
+        """Restore a state of this type from :meth:`to_bytes` output."""
+        ...
 
 
 def batch_units(term: Any) -> int:
-    """The exact sum of one derived term array in canonical units of ``2**-1074``."""
+    """The exact sum of one derived term array in canonical units of ``2**-1074``.
+
+    ``term`` is the per-element value one observation contributes (a float64 array,
+    possibly empty); the sum is the exact integer total of its values, so it does not
+    depend on their order or on how the array was produced. The unit is the one
+    :class:`ExactSumsState` stores its sums in.
+
+    Example::
+
+        >>> from veridist.scale._state import batch_units
+        >>> import numpy as np
+        >>> batch_units(np.array([0.5, 0.25])) == batch_units(np.array([0.25, 0.5]))
+        True
+        >>> batch_units(np.array([0.5, 0.5])) == batch_units(np.array([1.0]))
+        True
+    """
 
     accumulator = ExactSum()
     accumulator.update(term)
@@ -85,6 +160,13 @@ class ExactSumsState(ABC, Generic[ResultT_co]):
     sums: tuple[int, ...] = field(repr=False)
 
     def __post_init__(self) -> None:
+        """Guard the constructor: the count, the sums and the bounds they imply.
+
+        ``TypeError`` for a count or a sum that is not a built-in integer, ``ValueError``
+        for a count outside ``0 .. MAX_OBSERVATION_COUNT``, a ``sums`` that is not a tuple of
+        the declared length, or a sum whose absolute value exceeds ``count`` times its
+        element bound.
+        """
         if type(self.count) is not int:
             raise TypeError("count must be a built-in integer")
         if not 0 <= self.count <= MAX_OBSERVATION_COUNT:
@@ -99,24 +181,55 @@ class ExactSumsState(ABC, Generic[ResultT_co]):
 
     @classmethod
     def empty(cls) -> Self:
-        """The identity state: no observation and every sum zero."""
+        """The identity state: no observation and every sum zero.
+
+        Merging it into a state of the same type returns an equal state; it is the
+        starting value of every fold and the neutral element of ``merge``.
+
+        Example::
+
+            >>> import numpy as np
+            >>> from veridist.scale._one_pass import ExponentialState
+            >>> state = ExponentialState.empty().update(np.array([1.0, 2.0]))
+            >>> state.merge(ExponentialState.empty()) == state
+            True
+        """
 
         return cls(0, (0,) * cls.SUM_COUNT)
 
     @classmethod
     def element_bounds(cls) -> tuple[int, ...]:
-        """The largest absolute value one observation adds to each sum, in that sum's unit."""
+        """The largest absolute value one observation adds to each sum, in that sum's unit.
+
+        The default is ``MAX_ELEMENT_UNITS`` for every sum (the largest absolute value a
+        finite binary64 has in units of ``2**-1074``); a subclass whose term is bounded
+        more tightly may override it. The constructor checks every sum against
+        ``count * bound`` for these bounds.
+        """
 
         return (MAX_ELEMENT_UNITS,) * cls.SUM_COUNT
 
     @staticmethod
     @abstractmethod
     def _batch_sums(values: Any) -> tuple[int, ...]:
-        """The exact integer sums of a finite batch, one per sum, after domain checks."""
+        """The exact integer sums of a finite batch, one per sum, after domain checks.
+
+        ``values`` is a validated one-dimensional float64 array (finite, and within the
+        family's support where the family has one). The result is one exact integer per
+        sum, in the unit of that sum; a subclass raises the family's domain error (for
+        example ``ScaleStateError`` with ``VALUE_OUT_OF_SUPPORT``) for a value the family
+        does not accept.
+        """
 
     @abstractmethod
     def finalize(self) -> ResultT_co:
-        """The sufficient statistics of the state."""
+        """The sufficient statistics of the state.
+
+        A subclass derives its family's statistics from ``count`` and ``sums`` (through
+        :func:`~veridist.scale._accumulator.units_to_fraction` or its own rounding), and
+        raises the family's estimation failures when the statistics do not determine a
+        fit.
+        """
 
     def update(self, batch: object) -> Self:
         """A new state with one more batch of float64 observations.
@@ -137,7 +250,16 @@ class ExactSumsState(ABC, Generic[ResultT_co]):
         return type(self)(self.count + size, sums)
 
     def merge(self, other: Self) -> Self:
-        """A new state combining two compatible states exactly."""
+        """A new state combining two compatible states exactly.
+
+        The sums are added as integers, so the result depends on the two multisets of
+        observations only, never on which state was merged into which.
+
+        ``TypeError`` when ``other`` is not a mergeable state;
+        :class:`~veridist.scale._errors.ScaleStateError` with ``INCOMPATIBLE_STATE`` for a
+        state of another tag or schema version, or with ``OBSERVATION_LIMIT_EXCEEDED`` when
+        the combined count would exceed ``2**64 - 1``.
+        """
 
         if not isinstance(other, ExactSumsState):
             raise TypeError("other must be a mergeable state")
@@ -149,7 +271,20 @@ class ExactSumsState(ABC, Generic[ResultT_co]):
         return type(self)(self.count + other.count, sums)
 
     def to_bytes(self) -> bytes:
-        """Canonical bytes: tag, schema version, count and each exact sum."""
+        """Canonical bytes: tag, schema version, count and each exact sum.
+
+        The frame is deterministic: equal states have equal bytes, and the bytes are the
+        state record a fit stores and digests. See :mod:`veridist.scale._codec`.
+
+        Example::
+
+            >>> import numpy as np
+            >>> from veridist.scale._one_pass import ExponentialState
+            >>> a = ExponentialState.empty().update(np.array([1.0, 2.0]))
+            >>> b = ExponentialState.empty().update(np.array([2.0, 1.0]))
+            >>> a.to_bytes() == b.to_bytes()  # the same multiset, in another order
+            True
+        """
 
         return encode_frame(self.STATE_TAG, self.SCHEMA_VERSION, self.count, self.sums)
 

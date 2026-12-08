@@ -91,9 +91,13 @@ class Kernel(Protocol):
     its name and the hexadecimal form of every number it holds.
     """
 
-    def __call__(self, batch: Any) -> Any: ...
+    def __call__(self, batch: Any) -> Any:
+        """Map one validated float64 batch to its centred observations ``w`` (all at most zero)."""
+        ...
 
-    def key(self) -> tuple[object, ...]: ...
+    def key(self) -> tuple[object, ...]:
+        """The kernel's exact identity: its name and every number it holds, in hexadecimal."""
+        ...
 
 
 SUMS_PER_CANDIDATE: Final = 3
@@ -110,18 +114,45 @@ class ProfileAccumulator:
     One formula serves every element and every candidate: ``e = numpy.exp(k * w)``, then
     ``e``, ``e * w`` and ``e * w * w`` are added exactly. The sums depend on the multiset of
     the rows and the candidates only.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale._multi_pass import ProfileAccumulator
+        >>> a = ProfileAccumulator(1)
+        >>> a.update(np.array([-1.0]), (0.5,))
+        >>> b = ProfileAccumulator(1)
+        >>> b.update(np.array([-2.0]), (0.5,))
+        >>> both = a.merge(b)
+        >>> both.count
+        2
+        >>> both.to_bytes() == b.merge(a).to_bytes()  # merge is commutative
+        True
+        >>> ProfileAccumulator.from_bytes(both.to_bytes(), 1).to_bytes() == both.to_bytes()
+        True
     """
 
     __slots__ = ("count", "sums")
 
     def __init__(self, candidates: int) -> None:
+        """An accumulator of ``candidates`` candidates, every sum starting at zero.
+
+        ``candidates`` is the number of profile parameters the pass evaluates at once; the
+        accumulator holds three exact sums (``S0``, ``S1``, ``S2``) per candidate and a row
+        count that starts at zero.
+        """
         self.count = 0
         self.sums: tuple[tuple[ExactSum, ...], ...] = tuple(
             tuple(ExactSum() for _ in range(SUMS_PER_CANDIDATE)) for _ in range(candidates)
         )
 
     def update(self, centred: Any, parameters: tuple[float, ...]) -> None:
-        """Add one batch of centred observations for every candidate in ``parameters``."""
+        """Add one batch of centred observations for every candidate in ``parameters``.
+
+        ``centred`` is the batch's ``w`` values (all at most zero) and ``parameters`` the one
+        profile parameter per candidate; for each candidate the three sums are updated exactly.
+        It mutates this accumulator and returns ``None``.
+        """
 
         np = numpy_module()
         with np.errstate(all="ignore"):
@@ -134,7 +165,12 @@ class ProfileAccumulator:
         self.count += int(centred.shape[0])
 
     def merge(self, other: ProfileAccumulator) -> ProfileAccumulator:
-        """A new accumulator holding the exact sums of both."""
+        """A new accumulator holding the exact sums of both.
+
+        The sums are added exactly, so the result depends on the two multisets of rows and the
+        candidates only, never on the order of the merge; merging with an empty accumulator
+        returns an equal one.
+        """
 
         merged = ProfileAccumulator(len(self.sums))
         merged.count = self.count + other.count
@@ -181,7 +217,12 @@ class ProfileAccumulator:
         return restored
 
     def totals(self) -> list[ProfileSums]:
-        """The sums of every candidate, each rounded once."""
+        """The sums of every candidate, each rounded once.
+
+        The exact integer sums are converted to ``float`` here, once, for the planner; the
+        accumulator itself keeps them exact, so the rounding does not depend on the order the
+        rows arrived in.
+        """
 
         return [
             ProfileSums(zeroth.total(), first.total(), second.total())
@@ -191,7 +232,12 @@ class ProfileAccumulator:
 
 @dataclass(frozen=True, slots=True)
 class MultiPassResult:
-    """A multi-pass fit: the in-memory result, its first-pass state and the passes made."""
+    """A multi-pass fit: the in-memory result, its first-pass state and the passes made.
+
+    ``fit`` is the success or failure of the family; ``state`` is the first-pass (pilot) state
+    the later passes were centred on, or ``None`` when the fit refused before centreing;
+    ``row_count`` is the number of observations read; ``passes`` is the pass ledger's record.
+    """
 
     fit: FitSuccess | FitFailure
     state: PilotState | None
@@ -201,24 +247,33 @@ class MultiPassResult:
 
 @dataclass(frozen=True, slots=True)
 class ProfileJob:
-    """Fold a partition into the profile sums of every candidate of one pass."""
+    """Fold a partition into the profile sums of every candidate of one pass.
+
+    ``kernel`` maps a batch to its centred observations and ``parameters`` are the candidate
+    profile parameters; the job is the :class:`~veridist.scale._tasks.Job` the multi-pass
+    executors run, so its bytes are the canonical :class:`ProfileAccumulator` of the partition.
+    """
 
     kernel: Kernel
     parameters: tuple[float, ...]
 
     def run(self, source: BatchReader, partition: Partition, max_rows: int) -> bytes:
+        """Read ``partition`` and return the canonical bytes of its profile sums."""
         part = ProfileAccumulator(len(self.parameters))
         for batch in source.batches(partition, max_rows=max_rows):
             part.update(self.kernel(float64_batch(batch)), self.parameters)
         return part.to_bytes()
 
     def restore(self, data: bytes) -> ProfileAccumulator:
+        """The accumulator ``data`` encodes, at this job's candidates."""
         return ProfileAccumulator.from_bytes(data, len(self.parameters))
 
     def identity(self) -> ProfileAccumulator:
+        """The accumulator of no rows: the identity of the fold."""
         return ProfileAccumulator(len(self.parameters))
 
     def checkpoint_key(self) -> tuple[object, ...]:
+        """The pass's exact identity: the profile tag, the kernel and every parameter (in hex)."""
         return (
             "profile",
             PROFILE_TAG,
@@ -231,7 +286,12 @@ class ProfileJob:
 def _pilot_pass(
     ledger: PassLedger, source: Source, state_type: type[PilotState], engine: PassEngine
 ) -> PilotState:
-    """The first pass: the pilot state of the source, its partition states merged exactly."""
+    """The first pass: the pilot state of the source, its partition states merged exactly.
+
+    ``state_type`` is the family's pilot state (Weibull or Gumbel); the pass is run on the
+    engine and the partitions it returns are the whole source, so the state is the exact
+    summary the later passes are centred on.
+    """
 
     partitions = tuple(ledger.begin(PassRole.STATISTICS, 0))
     state: PilotState = engine.run(source, partitions, FoldJob(state_type))
@@ -272,7 +332,10 @@ def _profile_pass(
 def _evaluator(
     ledger: PassLedger, source: Source, engine: PassEngine, kernel: Kernel, rows: int
 ) -> Callable[[PassRequest], list[ProfileSums]]:
+    """Bind a source, engine and kernel into the evaluator the planner calls per candidate set."""
+
     def evaluate(request: PassRequest) -> list[ProfileSums]:
+        """Run one :func:`_profile_pass` for ``request`` against the bound source."""
         return _profile_pass(ledger, source, engine, kernel, rows, request)
 
     return evaluate
@@ -282,6 +345,7 @@ def _evaluator(
 
 
 def _weibull_failure(code: WeibullFitFailureCode, rows: int) -> WeibullFitFailure:
+    """A Weibull-minimum failure of ``code`` over ``rows`` rows (no estimate, no censored)."""
     return WeibullFitFailure(code, rows, rows, 0)
 
 
@@ -292,7 +356,14 @@ def _weibull_report(
     sum_w: float,
     sum_logs: float,
 ) -> WeibullFit:
-    """The fit from the solved shape: scale, log-likelihood and the information sums."""
+    """The fit from the solved shape: scale, log-likelihood and the information sums.
+
+    ``solution`` is the planner's solved shape and its profile sums; ``count``, ``peak_log``
+    (``log`` of the largest observation), ``sum_w`` and ``sum_logs`` are the first pass's
+    exact statistics. The scale is ``exp(peak_log + log_ratio / shape)`` and the
+    log-likelihood the module's formula; a scale or likelihood that is not finite and positive
+    is ``OPTIMIZER_EXHAUSTED``. The result carries the Wald evidence of the final pass.
+    """
 
     shape = solution.parameter
     try:
@@ -337,14 +408,21 @@ def _weibull_report(
 
 @dataclass(frozen=True, slots=True)
 class WeibullKernel:
-    """``log x - c``: the logarithm of an observation centred on the largest one."""
+    """``log x - c``: the logarithm of an observation centred on the largest one.
+
+    ``peak_log`` is ``log`` of the largest observation (``c``); the kernel is the centred
+    observation ``w`` the profile score is evaluated at, and it is picklable so a process
+    executor can send it to a worker.
+    """
 
     peak_log: float
 
     def __call__(self, batch: Any) -> Any:
+        """The centred observations ``log x - peak_log`` of one validated batch."""
         return logarithms(batch) - self.peak_log
 
     def key(self) -> tuple[object, ...]:
+        """The kernel's identity: its name and ``peak_log`` in hexadecimal."""
         return ("weibull", self.peak_log.hex())
 
 
@@ -353,7 +431,14 @@ def fit_weibull_min(
     ledger: PassLedger,
     engine: PassEngine,
 ) -> MultiPassResult:
-    """The Weibull-minimum fit of ``source`` on exact data; see the module documentation."""
+    """The Weibull-minimum fit of ``source`` on exact data; see the module documentation.
+
+    The first pass reads the source into a :class:`~veridist.scale._pilot.WeibullPilotState`
+    (count, ``sum log x`` and the extremes); the later passes evaluate the profile score at
+    the planner's candidates. The refusals are the family's: ``EMPTY_SAMPLE``,
+    ``INVALID_SUPPORT`` (a value not strictly positive), ``DEGENERATE_SAMPLE`` (every value
+    equal), ``BOUNDARY_SOLUTION`` and ``OPTIMIZER_EXHAUSTED``.
+    """
 
     np = numpy_module()
     state = _pilot_pass(ledger, source, WeibullPilotState, engine)
@@ -361,6 +446,7 @@ def fit_weibull_min(
     count = statistics.count
 
     def done(fit: WeibullFit, record: PilotState | None = state) -> MultiPassResult:
+        """Package ``fit`` with the pilot state, the row count and the pass ledger."""
         return MultiPassResult(fit, record, count, ledger.provenance())
 
     if count == 0:
@@ -391,6 +477,7 @@ def fit_weibull_min(
 
 
 def _gumbel_failure(code: GumbelFitFailureCode, rows: int) -> GumbelFitFailure:
+    """A right-Gumbel failure of ``code`` over ``rows`` rows (no estimate, no censored)."""
     return GumbelFitFailure(code, rows, rows, 0)
 
 
@@ -403,7 +490,15 @@ def _gumbel_report(
     sum_w: float,
     mean_w: float,
 ) -> GumbelFit:
-    """The fit from the solved reciprocal scale: location, scale, likelihood, information."""
+    """The fit from the solved reciprocal scale: location, scale, likelihood, information.
+
+    ``solution`` is the planner's solved ``k = 1 / sigma'`` and its profile sums; ``center``
+    and ``peak`` are the standardisation, ``minimum_standardised`` the smallest standardised
+    observation, and ``sum_w`` / ``mean_w`` the first pass's exact centred sums. The location
+    and scale are un-standardised from the solution; a location, scale or likelihood that is
+    not finite (or a scale that is not positive) is ``OPTIMIZER_EXHAUSTED``. The result carries
+    the Wald evidence of the final pass.
+    """
 
     rate = solution.parameter
     scale_standardised = 1.0 / rate
@@ -455,16 +550,23 @@ def _gumbel_report(
 
 @dataclass(frozen=True, slots=True)
 class GumbelKernel:
-    """``x'_min - x'`` with ``x' = (x - center) / peak``: the standardised observation, flipped."""
+    """``x'_min - x'`` with ``x' = (x - center) / peak``: the standardised observation, flipped.
+
+    ``minimum_standardised`` is the smallest standardised observation, ``center`` the mean and
+    ``peak`` the largest deviation; the kernel is the centred observation ``w`` the profile
+    score is evaluated at, and it is picklable so a process executor can send it to a worker.
+    """
 
     minimum_standardised: float
     center: float
     peak: float
 
     def __call__(self, batch: Any) -> Any:
+        """The centred observations ``x'_min - x'`` of one validated batch."""
         return self.minimum_standardised - (batch - self.center) / self.peak
 
     def key(self) -> tuple[object, ...]:
+        """The kernel's identity: its name and its three numbers in hexadecimal."""
         return (
             "gumbel",
             self.minimum_standardised.hex(),
@@ -478,13 +580,21 @@ def fit_gumbel_right(
     ledger: PassLedger,
     engine: PassEngine,
 ) -> MultiPassResult:
-    """The right-Gumbel fit of ``source`` on exact data; see the module documentation."""
+    """The right-Gumbel fit of ``source`` on exact data; see the module documentation.
+
+    The first pass reads the source into a :class:`~veridist.scale._pilot.GumbelPilotState`
+    (count, ``sum x`` and the extremes); the later passes evaluate the profile score at the
+    planner's candidates. The refusals are the family's: ``EMPTY_SAMPLE``, ``DEGENERATE_SAMPLE``
+    (every value equal), ``OPTIMIZER_EXHAUSTED`` (a non-finite standardisation or solution) and
+    ``BOUNDARY_SOLUTION``.
+    """
 
     state = _pilot_pass(ledger, source, GumbelPilotState, engine)
     statistics = state.finalize()
     count = statistics.count
 
     def done(fit: GumbelFit) -> MultiPassResult:
+        """Package ``fit`` with the pilot state, the row count and the pass ledger."""
         return MultiPassResult(fit, state, count, ledger.provenance())
 
     if count == 0:

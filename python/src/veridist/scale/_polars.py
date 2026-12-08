@@ -51,13 +51,30 @@ EXTRA_NAME: Final = "polars"
 
 
 def polars_module() -> Any:
-    """Load ``polars`` on first use; ``OPTIONAL_DEPENDENCY_MISSING`` if it is absent."""
+    """Load ``polars`` on first use; ``OPTIONAL_DEPENDENCY_MISSING`` if it is absent.
+
+    :returns: the imported ``polars`` module.
+    :raises ScaleSourceError: with ``OPTIONAL_DEPENDENCY_MISSING`` when ``polars``
+        is not installed; the fixed hint names the ``polars`` extra, which installs
+        both ``polars`` and ``pyarrow``.
+
+    Example::
+
+        >>> from veridist.scale._polars import polars_module
+        >>> polars_module().__name__
+        'polars'
+    """
 
     return load_optional("polars", EXTRA_NAME)
 
 
 def _pyarrow_module() -> Any:
-    """Load ``pyarrow``, which Polars needs to hand over Arrow data; the ``polars`` extra has it."""
+    """Load ``pyarrow``, which Polars needs to hand over Arrow data; the ``polars`` extra has it.
+
+    :returns: the imported ``pyarrow`` module.
+    :raises ScaleSourceError: with ``OPTIONAL_DEPENDENCY_MISSING`` when ``pyarrow``
+        is not installed; the hint names the ``polars`` extra.
+    """
 
     return load_optional("pyarrow", EXTRA_NAME)
 
@@ -70,6 +87,19 @@ def collect_batches(lazy: Any, max_rows: int) -> Iterator[Any]:
     that are larger. An error of the plan is raised by the iterator (from Polars
     1.37.0 on; earlier versions end the stream silently, which is why that is the
     minimum version of the extra).
+
+    :param lazy: the ``polars.LazyFrame`` to run.
+    :param max_rows: the chunk size handed to Polars' streaming engine.
+    :returns: an iterator of ``polars.DataFrame`` chunks; the plan stops when the
+        iterator is released.
+
+    Example::
+
+        >>> import polars as pl
+        >>> from veridist.scale._polars import collect_batches
+        >>> lazy = pl.LazyFrame({"x": [1.0, 2.0, 3.0]})
+        >>> [chunk.height for chunk in collect_batches(lazy, 2)]
+        [2, 1]
     """
 
     chunks: Iterator[Any] = lazy.collect_batches(chunk_size=max_rows)
@@ -77,13 +107,44 @@ def collect_batches(lazy: Any, max_rows: int) -> Iterator[Any]:
 
 
 class PolarsSource:
-    """A single-partition source over one column of a Polars frame; see the module text."""
+    """A single-partition source over one column of a Polars frame; see the module text.
+
+    The frame is a ``polars.DataFrame`` (read from memory, zero-copy) or a
+    ``polars.LazyFrame`` (run by the streaming engine, never materialised whole).
+    The projection is pushed down: only the named column is selected. The one
+    partition has fingerprint level ``NONE``, so it is not resumable.
+
+    Example::
+
+        >>> import polars as pl
+        >>> from veridist.scale._polars import PolarsSource
+        >>> source = PolarsSource(pl.DataFrame({"x": [1.0, 2.0, 3.0]}), "x")
+        >>> partition = source.partitions()[0]
+        >>> partition.rows, partition.fingerprint_level.value
+        (3, 'none')
+        >>> [values.tolist() for values in source.batches(partition, max_rows=2)]
+        [[1.0, 2.0], [3.0]]
+        >>> PolarsSource(pl.DataFrame({"x": [1.0]}), "y")
+        Traceback (most recent call last):
+            ...
+        veridist.scale._errors.ScaleSourceError: COLUMN_NOT_FOUND
+    """
 
     PARTITION_ID: Final = "polars"
 
     __slots__ = ("_frame", "_index", "_lazy", "_rows")
 
     def __init__(self, frame: object, column: str) -> None:
+        """Bind the source to one column of ``frame``; nothing is read yet.
+
+        :param frame: a ``polars.LazyFrame`` or a ``polars.DataFrame``.
+        :param column: the name of the column to project; a non-empty string.
+        :raises TypeError: for a column that is not a non-empty string, or a frame
+            that is neither a ``LazyFrame`` nor a ``DataFrame``.
+        :raises ScaleSourceError: with ``COLUMN_NOT_FOUND`` when the column is not
+            in the frame's schema, or ``SOURCE_UNREADABLE`` when the schema cannot
+            be collected (a plan that fails to resolve, a file that cannot open).
+        """
         check_column_name(column)
         pl = polars_module()
         _pyarrow_module()
@@ -104,21 +165,46 @@ class PolarsSource:
 
     def partitions(self) -> tuple[Partition, ...]:
         """The one partition: the row count of a ``DataFrame`` (``None`` for a plan),
-        no fingerprint, hence not resumable."""
+        no fingerprint, hence not resumable.
+
+        :returns: a one-element tuple: partition ``"polars"``, ordinal 0, the row
+            count when the frame is in memory, fingerprint ``None``.
+        """
 
         return (Partition(self.PARTITION_ID, 0, self._rows, None, FingerprintLevel.NONE),)
 
     def parallel_obstacle(
         self, kind: ExecutorKind, partitions: Sequence[Partition]
     ) -> DowngradeReason | None:
-        """Polars runs the plan with its own threads and the frame lives in this process."""
+        """Polars runs the plan with its own threads and the frame lives in this process.
+
+        :param kind: the executor the pass was to run on.
+        :param partitions: the partitions of the pass.
+        :returns: ``DowngradeReason.ENGINE_MANAGED`` always: the read is never
+            split across workers.
+        """
 
         return DowngradeReason.ENGINE_MANAGED
 
     def batches(
         self, partition: Partition, *, max_rows: int = DEFAULT_MAX_ROWS
     ) -> Iterator[Any]:
-        """Validated float64 batches of at most ``max_rows`` rows."""
+        """Validated float64 batches of at most ``max_rows`` rows.
+
+        Every chunk goes through the Arrow value policy of
+        :func:`~veridist.scale._arrow.arrow_float64`, so the accepted types, the
+        refusal of nulls, NaN and infinities, and the error codes are those of the
+        Arrow source. Each call re-reads the frame or re-runs the plan; the caller
+        must keep the data unchanged between reads.
+
+        :param partition: the partition this source returned from ``partitions()``.
+        :param max_rows: the rows of one batch, at least 1.
+        :returns: an iterator of one-dimensional float64 arrays.
+        :raises ValueError: for a ``max_rows`` that is not a built-in integer of at
+            least 1, or a partition that is not this source's.
+        :raises ScaleSourceError: as the Arrow source (value policy and
+            ``SOURCE_UNREADABLE`` for a failure Polars reports).
+        """
 
         bound = check_max_rows(max_rows)
         if not isinstance(partition, Partition) or partition.id != self.PARTITION_ID:
@@ -129,6 +215,13 @@ class PolarsSource:
         return self._read(pl, pa, bound)
 
     def _read(self, pl: Any, pa: Any, max_rows: int) -> Iterator[Any]:
+        """The validated batches: the projection re-run, chunk by chunk.
+
+        ``nth`` selects by position, so the name is never read as a pattern. A
+        failure Polars or Arrow reports is ``SOURCE_UNREADABLE``; an exception
+        raised by the caller's own Python function inside the plan is not a source
+        failure and propagates unchanged.
+        """
         # ``nth`` selects by position, so the name is never read as a pattern.
         projected = self._frame.select(pl.nth(self._index))
         try:

@@ -103,8 +103,26 @@ def rounded_sqrt(value: Fraction) -> float:
     The root is bracketed by an integer square root of ``value * 4**shift`` with at
     least 140 significant bits, so no binary64 rounding boundary lies strictly inside the
     bracket; an inexact root is represented by the midpoint of its bracket, which rounds
-    like the true root, and an exact one by itself (ties to even). ``OverflowError`` if
-    the root is beyond the finite range; it may round to zero below the subnormal range.
+    like the true root, and an exact one by itself (ties to even). The computation is
+    integer arithmetic and one final rounding, so the result is the same on every
+    platform.
+
+    :param value: the rational to take the root of; zero gives ``0.0``.
+    :returns: the correctly rounded square root as a binary64 value.
+    :raises OverflowError: if the root is beyond the finite range; it may round to
+        zero below the subnormal range.
+
+    Example::
+
+        >>> from fractions import Fraction
+        >>> from veridist.scale._estimates import rounded_sqrt
+        >>> rounded_sqrt(Fraction(4))
+        2.0
+        >>> import math
+        >>> rounded_sqrt(Fraction(2)) == math.sqrt(2.0)  # correctly rounded
+        True
+        >>> rounded_sqrt(Fraction(0))
+        0.0
     """
 
     numerator, denominator = value.numerator, value.denominator
@@ -124,6 +142,20 @@ def gaussian_log_likelihood(
     ``squares`` is the exact sum of squared deviations about the fitted mean and the last
     term is formed as an exact rational before it is rounded, so it cannot overflow or
     underflow however large or small ``sigma`` is. The four terms are added with ``fsum``.
+
+    :param count: the number of observations ``n``.
+    :param sigma: the fitted standard deviation (positive, finite).
+    :param squares: the exact centered sum of squares.
+    :param constant: the additive constant of the family (``0`` for the normal,
+        ``-sum log x`` for the lognormal).
+    :returns: the log-likelihood, finite for any magnitude of the data.
+
+    Example::
+
+        >>> from fractions import Fraction
+        >>> from veridist.scale._estimates import gaussian_log_likelihood
+        >>> round(gaussian_log_likelihood(3, 1.0, Fraction(2), 0.0), 12)
+        -3.756815599614
     """
 
     ratio = float(squares / Fraction(sigma) ** 2)
@@ -136,6 +168,19 @@ def gap_unresolved(gap: float, magnitude: float) -> bool:
     ``magnitude`` is ``|log(mean x)| + |mean(log x)|``. For identical values the gap
     is the difference of two evaluations of the same logarithm (the platform's and the
     library's), a few units in the last place of it, far inside ``2**-49 * magnitude``.
+
+    :param gap: the profile gap ``log(mean x) - mean(log x)`` of the sample.
+    :param magnitude: the scale its rounding noise is proportional to.
+    :returns: ``True`` when the gap is inside the noise of identical values, so the
+        sample is degenerate (the gamma fit reports ``DEGENERATE_SAMPLE``).
+
+    Example::
+
+        >>> from veridist.scale._estimates import gap_unresolved
+        >>> gap_unresolved(1e-16, 1.0)  # the noise of identical values
+        True
+        >>> gap_unresolved(0.5, 1.0)  # a real spread
+        False
     """
 
     return gap <= _LOG_NOISE * magnitude
@@ -147,6 +192,17 @@ def log_minus_digamma(shape: float) -> float:
     From ``k = 10`` on, the asymptotic series ``1/(2k) + sum B_2n / (2n k**2n)`` is
     used, which has no cancellation; below, the difference is formed from the
     library's digamma, whose terms differ by an amount that is not small there.
+
+    :param shape: the shape ``k``, strictly positive.
+    :returns: ``log(k) - digamma(k)``, strictly decreasing in ``k``.
+
+    Example::
+
+        >>> from veridist.scale._estimates import log_minus_digamma
+        >>> round(log_minus_digamma(1.0), 12)  # the Euler-Mascheroni constant
+        0.577215664902
+        >>> round(log_minus_digamma(100.0), 9)  # the asymptotic branch
+        0.005008333
     """
 
     if shape < _SERIES_FROM:
@@ -167,6 +223,19 @@ def solve_shape(gap: float) -> float | None:
     function is strictly decreasing, so the bracket ``[exp(-20), exp(20)]`` is halved
     geometrically, at most ``MAX_SHAPE_BISECTIONS`` times, until it cannot be split
     in binary64.
+
+    :param gap: ``log(mean x) - mean(log x)`` of the sample, positive.
+    :returns: the root ``k``, or ``None`` when the in-memory fit would search no
+        shape that large (the gamma fit reports ``BOUNDARY_SOLUTION``).
+
+    Example::
+
+        >>> from veridist.scale._estimates import log_minus_digamma, solve_shape
+        >>> shape = solve_shape(0.5)
+        >>> round(log_minus_digamma(shape), 9)  # the root, verified
+        0.5
+        >>> solve_shape(1e-12) is None  # the root is beyond exp(20)
+        True
     """
 
     if log_minus_digamma(_SHAPE_UPPER) >= gap:
@@ -190,6 +259,22 @@ def profile_gap(mean_x: ExactStatistic, mean_log_x: ExactStatistic) -> tuple[flo
     added back as a correction, so the only error left is that of the platform
     logarithm of the rounded mean. ``fsum`` adds the four parts without rounding
     between them.
+
+    :param mean_x: the exact mean of ``x`` with its once-rounded value.
+    :param mean_log_x: the exact mean of ``log x`` with its once-rounded value.
+    :returns: ``(gap, magnitude)``: the profile gap and ``|log(mean x)| +
+        |mean(log x)|``, the scale :func:`gap_unresolved` compares the gap with.
+
+    Example::
+
+        >>> from fractions import Fraction
+        >>> from veridist.scale._estimates import profile_gap
+        >>> from veridist.scale._one_pass import ExactStatistic
+        >>> gap, magnitude = profile_gap(
+        ...     ExactStatistic(Fraction(4), 4.0), ExactStatistic(Fraction(1), 1.0)
+        ... )
+        >>> round(gap, 12), round(magnitude, 12)  # log(4) - 1 and its scale
+        (0.38629436112, 2.38629436112)
     """
 
     mean = mean_x.rounded
@@ -201,7 +286,33 @@ def profile_gap(mean_x: ExactStatistic, mean_log_x: ExactStatistic) -> tuple[flo
 
 
 def fit_exponential_state(state: ExponentialState) -> ExponentialFit:
-    """The exponential fit of a folded state, by the checks of the in-memory fit."""
+    """The exponential fit of a folded state, by the checks of the in-memory fit.
+
+    ``rate = n / sum t``; the checks are functions of ``n`` and ``sum t`` only, so
+    they run by building the same reduction state the in-memory fit takes. A total
+    beyond the float range is the ``NUMERICAL_OVERFLOW`` failure, the one refusal
+    of this state's finalization.
+
+    :param state: the folded exponential state (count and exact total time).
+    :returns: an :class:`~veridist.families.exponential.ExponentialFitSuccess` with
+        ``rate = n / sum t``, or an :class:`ExponentialFitFailure`.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale._estimates import fit_exponential_state
+        >>> from veridist.scale._one_pass import ExponentialState
+        >>> result = fit_exponential_state(
+        ...     ExponentialState.empty().update(np.array([1.0, 2.0, 3.0]))
+        ... )
+        >>> type(result).__name__, result.rate
+        ('ExponentialFitSuccess', 0.5)
+        >>> result = fit_exponential_state(
+        ...     ExponentialState.empty().update(np.array([1e308, 1e308]))
+        ... )
+        >>> type(result).__name__, str(result.code)
+        ('ExponentialFitFailure', 'NUMERICAL_OVERFLOW')
+    """
 
     try:
         statistics = state.finalize()
@@ -218,11 +329,40 @@ def fit_exponential_state(state: ExponentialState) -> ExponentialFit:
 
 
 def fit_normal_state(state: NormalState) -> NormalFit:
-    """The normal fit of a folded state."""
+    """The normal fit of a folded state.
+
+    ``mu = sum x / n`` rounded once and ``sigma`` the correctly rounded square root
+    of the exact rational ``(sum x*x - (sum x)**2 / n) / n``; the log-likelihood is
+    evaluated from the exact sum of squares about ``mu``, so it is finite for any
+    magnitude of the data. Identical values are exactly degenerate (the exact
+    centered sum of squares is zero) and nothing else is: a sample with any spread,
+    however small relative to the size of the values, is estimated.
+
+    :param state: the folded normal state (count, ``sum x``, ``sum x*x``, the exact
+        centered sum of squares).
+    :returns: a :class:`~veridist.families.normal.NormalFitSuccess`, or a
+        :class:`NormalFitFailure`: ``EMPTY_SAMPLE`` for no rows,
+        ``DEGENERATE_SAMPLE`` when every value is identical, ``OPTIMIZER_EXHAUSTED``
+        when a total is beyond the float range or the estimate is not finite.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale._estimates import fit_normal_state
+        >>> from veridist.scale._one_pass import NormalState
+        >>> result = fit_normal_state(NormalState.empty().update(np.array([1.0, 2.0, 3.0, 4.0])))
+        >>> type(result).__name__, result.mu, round(result.sigma, 12)
+        ('NormalFitSuccess', 2.5, 1.11803398875)
+        >>> str(fit_normal_state(
+        ...     NormalState.empty().update(np.array([2.0, 2.0, 2.0]))
+        ... ).code)
+        'DEGENERATE_SAMPLE'
+    """
 
     count = state.count
 
     def failure(code: NormalFitFailureCode) -> NormalFitFailure:
+        """The failure of this state: the code with the row counts of the state."""
         return NormalFitFailure(code, count, count, 0)
 
     if count == 0:
@@ -250,11 +390,44 @@ def fit_normal_state(state: NormalState) -> NormalFit:
 
 
 def fit_lognormal_state(state: LognormalState) -> LognormalFit:
-    """The lognormal fit of a folded state; identical logarithms are ``DEGENERATE_SAMPLE``."""
+    """The lognormal fit of a folded state; identical logarithms are ``DEGENERATE_SAMPLE``.
+
+    The same estimates as the normal fit, on ``log x``: ``mu_log = sum log x / n``
+    and ``sigma_log`` the correctly rounded root of the exact rational centered sum
+    of squares of the logarithms divided by ``n``. The degeneracy test is the exact
+    one: the centered sum of squares of the logarithms is zero exactly when every
+    value is identical (a sample with any spread of logarithms, however small, is
+    estimated), which aligns the scale state estimator with the in-memory lognormal
+    fit.
+
+    :param state: the folded lognormal state (count, ``sum log x``, ``sum (log x)**2``).
+    :returns: a :class:`~veridist.families.lognormal.LognormalFitSuccess`, or a
+        :class:`LognormalFitFailure`: ``EMPTY_SAMPLE`` for no rows,
+        ``DEGENERATE_SAMPLE`` when every logarithm is identical, ``OPTIMIZER_EXHAUSTED``
+        when the estimate is not finite. Finalization cannot be refused here: a
+        logarithm of a finite positive float has magnitude below 745.
+
+    Example::
+
+        >>> import math
+        >>> import numpy as np
+        >>> from veridist.scale._estimates import fit_lognormal_state
+        >>> from veridist.scale._one_pass import LognormalState
+        >>> result = fit_lognormal_state(
+        ...     LognormalState.empty().update(np.array([1.0, math.e]))
+        ... )
+        >>> type(result).__name__, round(result.mu_log, 6), round(result.sigma_log, 6)
+        ('LognormalFitSuccess', 0.5, 0.5)
+        >>> str(fit_lognormal_state(
+        ...     LognormalState.empty().update(np.array([2.0, 2.0, 2.0]))
+        ... ).code)
+        'DEGENERATE_SAMPLE'
+    """
 
     count = state.count
 
     def failure(code: LognormalFitFailureCode) -> LognormalFitFailure:
+        """The failure of this state: the code with the row counts of the state."""
         return LognormalFitFailure(code, count, count, 0)
 
     if count == 0:
@@ -285,11 +458,46 @@ def fit_lognormal_state(state: LognormalState) -> LognormalFit:
 
 
 def fit_gamma_state(state: GammaState) -> GammaFit:
-    """The gamma fit of a folded state."""
+    """The gamma fit of a folded state.
+
+    The shape is the root of ``log k - digamma(k) = log(mean x) - mean(log x)`` and
+    the scale is ``mean x / k``; the right-hand side is evaluated from the exact
+    means (:func:`profile_gap`) and the root is found by bisection on a fixed
+    bracket (:func:`solve_shape`). The degeneracy test compares the gap with the
+    noise of the platform logarithm of identical values
+    (:func:`gap_unresolved`): identical values give a difference of a few units in
+    the last place of ``log x``, and a sample whose gap is that small has a shape
+    beyond the range the in-memory fit searches (``exp(20)``) unless its values are
+    identical.
+
+    :param state: the folded gamma state (count, ``sum x``, ``sum log x``).
+    :returns: a :class:`~veridist.families.gamma.GammaFitSuccess`, or a
+        :class:`GammaFitFailure`: ``EMPTY_SAMPLE`` for no rows,
+        ``DEGENERATE_SAMPLE`` for a gap inside the noise of identical values,
+        ``BOUNDARY_SOLUTION`` when the root is beyond ``exp(20)``,
+        ``OPTIMIZER_EXHAUSTED`` when a total is beyond the float range or the
+        estimate is not finite.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale._estimates import fit_gamma_state
+        >>> from veridist.scale._one_pass import GammaState
+        >>> result = fit_gamma_state(
+        ...     GammaState.empty().update(np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]))
+        ... )
+        >>> type(result).__name__, round(result.shape, 6), round(result.scale, 6)
+        ('GammaFitSuccess', 3.358088, 1.04226)
+        >>> str(fit_gamma_state(
+        ...     GammaState.empty().update(np.array([2.0, 2.0, 2.0]))
+        ... ).code)
+        'DEGENERATE_SAMPLE'
+    """
 
     count = state.count
 
     def failure(code: GammaFitFailureCode) -> GammaFitFailure:
+        """The failure of this state: the code with the row counts of the state."""
         return GammaFitFailure(code, count, count, 0)
 
     if count == 0:

@@ -1,4 +1,36 @@
-"""Distribution family definitions."""
+"""Distribution family definitions: fits, result contracts and uncertainty.
+
+This package is the public surface of the family layer.  It re-exports:
+
+* the per-family maximum-likelihood fits (:func:`fit_normal`, :func:`fit_gamma`,
+  :func:`fit_weibull`, :func:`fit_lognormal`, :func:`fit_gumbel_right`,
+  :func:`fit_exponential` and its chunked form :func:`fit_exponential_chunks`)
+  and the dispatcher :func:`fit`, which selects a family by
+  :class:`~veridist.families.registry.FamilyId` or its string value;
+* the result protocols :class:`FitSuccess` and :class:`FitFailure` that every
+  family's result satisfies whatever the family, plus the concrete success and
+  failure classes with their per-family failure-code enums;
+* the uncertainty objects returned by ``result.uncertainty()``:
+  :class:`FitUncertainty` (covariance, standard errors, Wald / profile / exact
+  intervals and derived quantities), :class:`ParameterInterval`,
+  :class:`DerivedEstimate`, and the typed absence :class:`UncertaintyUnavailable`
+  with its :class:`UncertaintyUnavailableReason` codes.
+
+A fit result never raises for a statistical non-estimate: it returns a
+:class:`FitFailure` whose ``code`` is a stable, locale-neutral string.  The
+uncertainty of a success is computed lazily on first access and cached on the
+result, and is an :class:`UncertaintyUnavailable` value — never an exception —
+when the observed information cannot be inverted.
+
+Example::
+
+    >>> from veridist.domain.lifetimes import ExactLifetime
+    >>> from veridist.families import FitSuccess, fit
+    >>> result = fit("exponential", [ExactLifetime(1.0), ExactLifetime(2.0),
+    ...                              ExactLifetime(3.0), ExactLifetime(4.0)])
+    >>> isinstance(result, FitSuccess), result.rate, result.observation_count
+    (True, 0.4, 4)
+"""
 
 from veridist.families.dispatch import fit
 from veridist.families.exponential import (

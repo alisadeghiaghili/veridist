@@ -42,7 +42,28 @@ _MU_HARD_LIMITS = (-64.0, 64.0)
 
 
 class NormalFitFailureCode(StrEnum):
-    """Reasons a finite normal point estimate is unavailable."""
+    """Reasons a finite normal point estimate is unavailable.
+
+    Each member names the exact condition that produced it:
+
+    ``EMPTY_SAMPLE``
+        no observations were admitted -- the input was empty, or a one-shot
+        iterator had already been exhausted when the fit acquired it.
+    ``NO_OBSERVED_EVENTS``
+        observations were admitted but none was an ``ExactValue``.
+    ``DEGENERATE_SAMPLE``
+        every exact value was identical and no censoring point exceeded it
+        (a single observation included), so the likelihood is unbounded and
+        no finite maximum exists.
+    ``OPTIMIZER_EXHAUSTED``
+        the censored profile search raised ``ArithmeticError``,
+        ``OverflowError`` or ``ValueError`` -- the uncensored path is closed
+        form and cannot produce this code.
+    ``BOUNDARY_SOLUTION``
+        the censored searches reached a hard limit (``|log(sigma)|`` of
+        ``20``, or a standardized mean of ``±64``) without finding an
+        interior optimum.
+    """
 
     EMPTY_SAMPLE = "EMPTY_SAMPLE"
     NO_OBSERVED_EVENTS = "NO_OBSERVED_EVENTS"
@@ -98,6 +119,7 @@ class NormalFitSuccess:
     _evidence: FitEvidence = field(default_factory=FitEvidence, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        """Require a finite mean, a finite positive sigma and a finite log-likelihood."""
         if not (isfinite(self.mu) and isfinite(self.sigma) and self.sigma > 0.0):
             raise ValueError("normal location and scale must be finite, with positive scale")
         if not isfinite(self.log_likelihood):
@@ -153,24 +175,76 @@ def fit_normal(
 
     ``observations`` are :class:`~veridist.domain.values.ExactValue` and
     :class:`~veridist.domain.values.RightCensoredValue` items; lifetime
-    observations raise ``TypeError``.
+    observations raise ``TypeError``.  Left- or interval-censored values,
+    truncation windows, ``analytic_weights`` and ``censoring`` other than
+    ``"right"`` raise :class:`~veridist.engine.errors.CapabilityError` until
+    fitting for them is available.
 
-    Without censoring the estimate is closed form: ``mu`` is the sample mean and
-    ``sigma`` the maximum-likelihood standard deviation, which divides the sum
-    of squared deviations by ``n`` (it is *not* the unbiased ``n - 1``
-    estimate).  With right censoring the estimate maximizes the censored
-    log-likelihood by a profile search (the mean is profiled out of a search
-    over ``log(sigma)``) that widens its bracket up to a hard limit and reports
-    ``BOUNDARY_SOLUTION`` instead of a converged result if the optimum stays on
-    the limit.  The search runs on the data standardized by the mean of the exact
-    values and the largest deviation of any observation from it, so the estimate
-    is equivariant under ``x -> a * x + b`` with ``a > 0``; it covers scales from
-    about ``2e-9`` to ``5e8`` times that deviation and means within ``64`` of them,
-    and anything beyond is reported as ``BOUNDARY_SOLUTION``.
+    Estimator: without censoring the estimate is closed form -- ``mu`` is the
+    sample mean and ``sigma`` the maximum-likelihood standard deviation,
+    which divides the sum of squared deviations by ``n`` (it is *not* the
+    unbiased ``n - 1`` estimate) -- so no search runs and the result cannot
+    land on a search bound.  With right censoring the estimate maximizes the
+    censored log-likelihood by a nested profile search
+    (:func:`maximize_nested`): the mean is profiled out of a search over
+    ``log(sigma)`` (bounds ``[-6, 6]`` widened up to ``±20``), each censored
+    term being the stable log-survival of the normal.  The search runs on
+    the data standardized by the mean of the exact values and the largest
+    deviation of any observation from it, so the estimate is equivariant
+    under ``x -> a * x + b`` with ``a > 0``; it covers scales from about
+    ``2e-9`` to ``5e8`` times that deviation and means within ``64`` of
+    them, and anything beyond is reported as ``BOUNDARY_SOLUTION``.
 
-    ``DEGENERATE_SAMPLE`` is returned when every exact value is identical (this
-    includes a single observation) and no censoring point exceeds it, since the
-    likelihood is then unbounded.
+    Failure taxonomy (exact conditions in :class:`NormalFitFailureCode`):
+    ``EMPTY_SAMPLE`` (nothing admitted), ``NO_OBSERVED_EVENTS`` (no exact
+    observation), ``DEGENERATE_SAMPLE`` (every exact value identical and no
+    censoring point above it), ``BOUNDARY_SOLUTION`` (a censored search
+    stayed on its hard limit) and ``OPTIMIZER_EXHAUSTED`` (an arithmetic
+    error escaped the censored search).  There is no ``INVALID_SUPPORT``:
+    the normal support is the whole real line.
+
+    Convergence semantics: ``NormalFitSuccess.converged`` is always ``True``
+    because a result that exists only at the edge of the search range is the
+    ``BOUNDARY_SOLUTION`` failure instead.  Failures always report
+    ``converged=False``, ``complete=False`` and ``restart_failures=0``: the
+    searches are deterministic and never restart.
+
+    :param observations: iterable of exact/right-censored real values;
+        consumed once.
+    :param frequency_weights: optional per-observation repetition counts
+        (non-negative integers); ``None`` means weight one everywhere.  The
+        length must match ``observations``; observations are expanded by
+        exact integer repetition, never by floating-point weighting.
+    :param analytic_weights: reserved; any value other than ``None`` raises
+        ``CapabilityError``.
+    :param censoring: the censoring-semantics keyword; only ``"right"`` is
+        supported (``"left"``/``"interval"`` raise ``CapabilityError``, any
+        other string ``ValueError``).
+    :param truncation: reserved; any value other than ``None`` raises
+        ``CapabilityError``.
+    :returns: :class:`NormalFitSuccess` (converged MLE with ``mu``,
+        ``sigma``, ``log_likelihood`` and the counts) or
+        :class:`NormalFitFailure` (one of the five codes above).
+    :raises TypeError: for lifetime observations or frequency weights that
+        are not non-negative integers.
+    :raises ValueError: when ``frequency_weights`` length mismatches
+        ``observations``, or ``censoring`` is not one of ``"right"``,
+        ``"left"``, ``"interval"``.
+    :raises CapabilityError: for ``analytic_weights``, ``truncation``,
+        ``censoring="left"`` or ``censoring="interval"``.
+
+    Example::
+
+        >>> from veridist import ExactValue, RightCensoredValue, fit_normal
+        >>> fit = fit_normal([ExactValue(v) for v in (1.0, 2.0, 3.0, 4.5)])
+        >>> round(fit.mu, 4), round(fit.sigma, 4)
+        (2.625, 1.293)
+        >>> censored = fit_normal([ExactValue(1.0), RightCensoredValue(3.0),
+        ...                        ExactValue(2.0), RightCensoredValue(4.0)])
+        >>> round(censored.mu, 4), round(censored.sigma, 4)
+        (3.2533, 1.9804)
+        >>> print(fit_normal([ExactValue(1.0)]).code)
+        DEGENERATE_SAMPLE
     """
 
     values = admitted_real_observations(
@@ -184,6 +258,7 @@ def fit_normal(
     events = sum(type(value) is ExactValue for value in values)
 
     def failure(code: NormalFitFailureCode) -> NormalFitFailure:
+        """Build the typed failure for ``code`` from the admitted counts."""
         return NormalFitFailure(code, count, events, count - events)
 
     if count == 0:
@@ -209,10 +284,13 @@ def fit_normal(
             censored_groups = tuple(Counter((value - center) / peak for value in censored).items())
 
             def at_log_sigma(log_sigma: float) -> Callable[[float], float]:
+                """Return the inner log-likelihood function of the mean at
+                this standardized ``log_sigma``."""
                 sigma_ = exp(log_sigma)
                 base = -events * (log_sigma + _HALF_LOG_2PI)
 
                 def at_mu(mu_: float) -> float:
+                    """Return the censored log-likelihood at this standardized mean."""
                     squares = sum_exact_squares - 2.0 * mu_ * sum_exact + events * mu_ * mu_
                     exact_part = base - squares / (2.0 * sigma_ * sigma_)
                     censored_part = fsum(

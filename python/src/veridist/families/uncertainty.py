@@ -138,6 +138,12 @@ def _real(value: object, name: str) -> float:
 
 
 def _validated_level(level: object) -> float:
+    """Return ``level`` as a float in the open interval ``(0, 1)``.
+
+    :raises TypeError: when ``level`` is not a real scalar (Python or numpy, never a
+        bool).
+    :raises ValueError: when ``level`` is not strictly between 0 and 1.
+    """
     value = _real(level, "level")
     if not 0.0 < value < 1.0:
         raise ValueError("level must be strictly between 0 and 1")
@@ -145,6 +151,11 @@ def _validated_level(level: object) -> float:
 
 
 def _validated_method(method: object) -> str:
+    """Return ``method`` when it is one of ``"wald"``, ``"profile"`` or ``"exact"``.
+
+    :raises TypeError: when ``method`` is not a string.
+    :raises ValueError: when it is not one of the three methods above.
+    """
     if not isinstance(method, str):
         raise TypeError("method must be a string")
     if method not in _METHODS:
@@ -163,12 +174,15 @@ def _chi_square_1(level: float) -> float:
     """Return the ``level`` quantile of chi-square with one degree of freedom.
 
     Chi-square with ``k`` degrees of freedom is gamma with shape ``k / 2`` and scale ``2``.
+    Memoized with :func:`functools.lru_cache` (64 entries) keyed on the float ``level``
+    alone, so every profile search at the same confidence level shares one evaluation.
     """
 
     return float(ppf("gamma", level, shape=0.5, scale=2.0))
 
 
 def _expit(value: float) -> float:
+    """Return the logistic sigmoid ``1 / (1 + exp(-value))``, stable in both tails."""
     if value >= 0.0:
         return 1.0 / (1.0 + exp(-value))
     shifted = exp(value)
@@ -176,6 +190,7 @@ def _expit(value: float) -> float:
 
 
 def _logit(probability: float) -> float:
+    """Return ``log(p) - log1p(-p)``, the logit of a probability in ``(0, 1)``."""
     return log(probability) - log1p(-probability)
 
 
@@ -219,6 +234,7 @@ def _invert_information(information: Matrix) -> Matrix | UncertaintyUnavailable:
 
 
 def _quadratic_form(gradient: tuple[float, ...], covariance: Matrix) -> float:
+    """Return ``gradient^T covariance gradient``, summed with :func:`math.fsum`."""
     return fsum(
         gradient[row] * covariance[row][column] * gradient[column]
         for row in range(len(gradient))
@@ -234,6 +250,7 @@ def _gradient(
     """Central-difference gradient with Richardson extrapolation (error of order ``step**4``)."""
 
     def at(index: int, offset: float) -> float:
+        """Return ``function`` at ``theta`` with coordinate ``index`` shifted by ``offset``."""
         shifted = list(theta)
         shifted[index] += offset
         return function(tuple(shifted))
@@ -268,13 +285,28 @@ class _Curve:
         """Forget the warm start of the nuisance search."""
 
     def at(self, xi: float) -> tuple[float, float | None]:
+        """Return the profile log-likelihood and its derivative in ``xi`` at ``xi``.
+
+        The derivative is ``None`` for a curve whose free parameter is searched without
+        derivatives.  Subclasses must override.
+        """
         raise NotImplementedError
 
     def value(self, xi: float) -> float:
+        """Map the search coordinate ``xi`` to the profiled quantity itself.
+
+        Subclasses must override.
+        """
         raise NotImplementedError
 
 
 def _safe_evaluate(model: Model, theta: tuple[float, ...]) -> Evaluation | None:
+    """Evaluate ``model`` at ``theta`` with fast (imprecise) derivatives, or ``None``.
+
+    ``None`` means the evaluation raised ``ArithmeticError``/``ValueError`` or produced
+    a non-finite value; the profile searches treat such a point as unusable rather than
+    letting a raw arithmetic error surface.
+    """
     try:
         evaluation = model.evaluate(theta, precise=False)
     except (ArithmeticError, ValueError):
@@ -343,6 +375,7 @@ def _maximize_nuisance(
             current = accepted
 
     def objective(point: float) -> float:
+        """Return the log-likelihood at ``theta_at(point)``, or ``-inf`` when unevaluable."""
         evaluation = _safe_evaluate(model, theta_at(point))
         return -inf if evaluation is None else evaluation.value
 
@@ -362,6 +395,15 @@ class _ParameterCurve(_Curve):
     def __init__(
         self, model: Model, theta: tuple[float, ...], covariance: Matrix, index: int, z: float
     ) -> None:
+        """Prepare the profile of parameter ``index`` at the fitted ``theta``.
+
+        ``covariance`` is the information inverse that sets the search step (one Wald
+        half-width in the search coordinate) and, for a two-parameter model, the linear
+        regression slope of the free coordinate on the interest coordinate that
+        warm-starts the nuisance search.  A positive parameter is profiled on the log
+        scale; the hard search range is ``_HARD_LOG_OFFSET`` on the log scale, or
+        ``_HARD_IDENTITY_FACTOR`` Wald half-widths for a parameter on the real line.
+        """
         self.model = model
         self.theta = theta
         self.index = index
@@ -395,13 +437,21 @@ class _ParameterCurve(_Curve):
         self.warm_xi = self.center
 
     def reset(self) -> None:
+        """Restore the warm start to the fitted nuisance value at the estimate."""
         self.warm = self.start
         self.warm_xi = self.center
 
     def value(self, xi: float) -> float:
+        """Map the search coordinate to the parameter: ``exp(xi)`` when positive, else ``xi``."""
         return exp(xi) if self.positive else xi
 
     def at(self, xi: float) -> tuple[float, float | None]:
+        """Return the profile log-likelihood and its derivative in ``xi`` at ``xi``.
+
+        The nuisance parameter is maximized by :func:`_maximize_nuisance` from a linearly
+        extrapolated warm start; the returned derivative is the gradient in the search
+        coordinate (chain-ruled with the value on the log scale).
+        """
         value = self.value(xi)
         if self.free is None:
             evaluation = _safe_evaluate(self.model, (value,))
@@ -409,6 +459,9 @@ class _ParameterCurve(_Curve):
             free = self.free
 
             def theta_at(phi: float) -> tuple[float, ...]:
+                """Build the parameter vector with the interest parameter at ``value``
+                and the free one at ``exp(phi)`` (positive) or ``phi``.
+                """
                 built = [0.0, 0.0]
                 built[self.index] = value
                 built[free] = exp(phi) if self.free_positive else phi
@@ -441,6 +494,13 @@ class _QuantityCurve(_Curve):
         estimate: float,
         step: float,
     ) -> None:
+        """Prepare the profile of a derived quantity through its reparameterization.
+
+        ``scale`` is ``"log"`` (positive-support quantities), ``"logit"`` (survival
+        probabilities) or ``"identity"``; the search coordinate ``xi`` maps through
+        :func:`_expit` or :func:`exp` to the quantity itself.  ``step`` is the Wald
+        half-width in the coordinate that starts the crossing search.
+        """
         self.model = model
         self.scale = scale
         self.reparameterization = reparameterization
@@ -451,9 +511,15 @@ class _QuantityCurve(_Curve):
         self.start = 0.0 if free is None else log(theta[free])
 
     def value(self, xi: float) -> float:
+        """Map the coordinate to the quantity: ``_expit(xi)`` on the logit scale, else
+        ``exp(xi)``.
+        """
         return _expit(xi) if self.scale == "logit" else exp(xi)
 
     def _log_likelihood(self, quantity: float, free: float) -> float:
+        """Return the log-likelihood at the parameters built from ``quantity`` and the
+        free coordinate ``free``, or ``-inf`` when it cannot be evaluated.
+        """
         try:
             theta = self.reparameterization.build(quantity, free)
             value = self.model.log_likelihood(theta)
@@ -462,6 +528,11 @@ class _QuantityCurve(_Curve):
         return value if isfinite(value) else -inf
 
     def at(self, xi: float) -> tuple[float, float | None]:
+        """Return ``(profile log-likelihood, None)`` at ``xi``.
+
+        The free parameter, if any, is maximized by a bounded golden-section search, so
+        the curve has no derivative.
+        """
         quantity = self.value(xi)
         if self.reparameterization.free_index is None:
             return self._log_likelihood(quantity, 0.0), None
@@ -489,6 +560,7 @@ def _solve_side(curve: _Curve, direction: float, target: float, maximum: float) 
     curve.reset()
 
     def evaluate(xi: float) -> tuple[float, float | None]:
+        """Return the deviance ``2 (maximum - profile) - target`` and its derivative in ``xi``."""
         profile, slope = curve.at(xi)
         return (
             2.0 * (maximum - profile) - target,
@@ -557,7 +629,15 @@ class FitUncertainty:
     """Covariance, standard errors, confidence intervals and derived quantities of one fit.
 
     ``covariance`` is a tuple of tuples in the order of ``parameter_names`` (the canonical
-    parameter names of ``family``), the inverse of the observed information at ``estimates``.
+    parameter names of ``family``), the inverse of the observed information at ``estimates``;
+    its diagonal entries are in squared parameter units, so ``standard_errors`` are in the
+    parameter units themselves.  Intervals and derived quantities are reported at the
+    requested ``level`` (a probability strictly between 0 and 1) and are in the same units
+    as the quantity they bound.
+
+    Instances are built lazily by ``result.uncertainty()`` and cached there per parameter
+    vector (the fit's evidence cache, :mod:`veridist.families._evidence`), so repeated
+    reads of one result are free and identity-stable.
     """
 
     family: FamilyId
@@ -588,6 +668,24 @@ class FitUncertainty:
         (likelihood ratio; a side that does not cross is ``0``/``-inf`` or ``inf``, see
         :meth:`interval_details` for the flags) or ``"exact"`` (the chi-square interval for
         the exponential rate on uncensored data; anything else raises ``ValueError``).
+        The intervals are in the canonical parameter units of ``family``.
+
+        :raises TypeError: when ``level`` is not a real scalar or ``method`` is not a
+            string.
+        :raises ValueError: when ``level`` is not strictly between 0 and 1, ``method``
+            is not one of the three, or ``method="exact"`` is requested outside the
+            exponential family (or on censored exponential data).
+
+        Example::
+
+            >>> from veridist.domain.lifetimes import ExactLifetime
+            >>> from veridist.families import fit
+            >>> result = fit("exponential", [ExactLifetime(1.0), ExactLifetime(2.0),
+            ...                              ExactLifetime(3.0), ExactLifetime(4.0)])
+            >>> uncertainty = result.uncertainty()
+            >>> {name: (round(lo, 6), round(hi, 6))
+            ...  for name, (lo, hi) in uncertainty.confidence_intervals(0.95).items()}
+            {'rate': (0.150127, 1.065763)}
         """
 
         return MappingProxyType(
@@ -600,7 +698,24 @@ class FitUncertainty:
     def interval_details(
         self, level: float = 0.95, method: str = "wald"
     ) -> Mapping[str, ParameterInterval]:
-        """Like :meth:`confidence_intervals`, with the method, level and unbounded-side flags."""
+        """Like :meth:`confidence_intervals`, with the method, level and unbounded-side flags.
+
+        A ``ParameterInterval`` whose ``lower_unbounded`` / ``upper_unbounded`` flag is
+        set never crossed the likelihood-ratio threshold within the hard search range:
+        the corresponding bound is then ``0`` (or ``-inf`` for a parameter on the whole
+        real line) below, or ``inf`` above.  Wald and exact intervals are always
+        bounded.
+
+        Example::
+
+            >>> from veridist.domain.lifetimes import ExactLifetime, RightCensoredLifetime
+            >>> from veridist.families import fit
+            >>> result = fit("weibull_min", [ExactLifetime(1.0), ExactLifetime(2.0),
+            ...                               ExactLifetime(3.0), RightCensoredLifetime(5.0)])
+            >>> details = result.uncertainty().interval_details(0.95, "profile")
+            >>> {name: (round(iv.lower, 6), round(iv.upper, 6)) for name, iv in details.items()}
+            {'shape': (0.443517, 3.27333), 'scale': (1.394593, 15.684894)}
+        """
 
         level = _validated_level(level)
         method = _validated_method(method)
@@ -619,6 +734,13 @@ class FitUncertainty:
         return MappingProxyType(details)
 
     def _wald_interval(self, index: int, level: float, z: float) -> ParameterInterval:
+        """Return the Wald interval of parameter ``index`` at critical value ``z``.
+
+        A positive parameter is intervalled on the log scale (``estimate / factor`` to
+        ``estimate * factor`` with ``factor = exp(z * error / estimate)``), so the
+        interval never contains a non-positive value; a parameter on the whole real
+        line gets ``estimate -+ z * error``.
+        """
         estimate = self.estimates[index]
         error = sqrt(self.covariance[index][index])
         if self._model.positive[index]:
@@ -627,6 +749,15 @@ class FitUncertainty:
         return ParameterInterval(estimate - z * error, estimate + z * error, level, "wald")
 
     def _profile_parameter_interval(self, index: int, level: float, z: float) -> ParameterInterval:
+        """Return the profile-likelihood interval of parameter ``index``.
+
+        The endpoints solve ``2 (l_max - l_profile) = chi2_1(level)`` on each side.  A
+        side that never crosses within the hard search range is reported unbounded
+        (``0`` or ``-inf`` below, ``inf`` above, with the matching flag set).  When the
+        likelihood cannot be evaluated at the estimate (an extreme fitted parameter), no
+        side can be shown to cross and the interval is reported unbounded on both sides
+        rather than surfacing a raw arithmetic error.
+        """
         model = self._model
         curve = _ParameterCurve(model, self.estimates, self.covariance, index, z)
         floor = 0.0 if model.positive[index] else -inf
@@ -641,6 +772,16 @@ class FitUncertainty:
         return ParameterInterval(lower, upper, level, "profile", lower_open, upper_open)
 
     def _exact_rate_interval(self, level: float) -> tuple[float, float]:
+        """Return the exact chi-square interval for the exponential rate.
+
+        ``2 * rate * T`` follows chi-square with ``2 * events`` degrees of freedom
+        (gamma with shape ``events`` and scale ``2``), so the interval is the
+        ``level``-central gamma quantiles divided by ``2 * T``.
+
+        :raises ValueError: when the model is not the exponential family, or when the
+            data are right-censored (the total time on test is then not a sum of event
+            times, so the chi-square pivot does not apply).
+        """
         model = self._model
         if not isinstance(model, ExponentialModel):
             raise ValueError('method="exact" is available only for the exponential family')
@@ -662,7 +803,18 @@ class FitUncertainty:
     # --------------------------------------------------------------------- derived
 
     def mean(self, level: float = 0.95, method: str = "wald") -> DerivedEstimate:
-        """Return the distribution mean (the MTTF for a lifetime family) with an interval."""
+        """Return the distribution mean (the MTTF for a lifetime family) with an interval.
+
+        Example::
+
+            >>> from veridist.domain.values import ExactValue
+            >>> from veridist.families import fit
+            >>> result = fit("normal", [ExactValue(1.0), ExactValue(2.0),
+            ...                         ExactValue(3.0), ExactValue(4.0)])
+            >>> estimate = result.uncertainty().mean(0.95)
+            >>> round(estimate.estimate, 6), estimate.method, estimate.level
+            (2.5, 'wald', 0.95)
+        """
 
         return self._derived("mean", 0.0, level, method)
 
@@ -689,6 +841,11 @@ class FitUncertainty:
         return self._derived("survival", value, level, method)
 
     def _quantity(self, kind: str, argument: float) -> Callable[[tuple[float, ...]], float]:
+        """Return the derived quantity as a function of the canonical parameters.
+
+        ``kind`` is ``"mean"``, ``"quantile"`` or ``"survival"``; ``argument`` is the
+        quantile probability or the survival time (ignored for the mean).
+        """
         model = self._model
         if kind == "mean":
             return model.mean
@@ -697,6 +854,22 @@ class FitUncertainty:
         return lambda theta: model.survival(theta, argument)
 
     def _derived(self, kind: str, argument: float, level: float, method: str) -> DerivedEstimate:
+        """Return the :class:`DerivedEstimate` of a derived quantity.
+
+        ``kind`` is ``"mean"``, ``"quantile"`` or ``"survival"`` and ``argument`` the
+        probability or time (``0.0`` for the mean).  The interval is built on the log
+        scale for positive-support quantities, on the logit scale for a survival
+        probability, and on the identity scale otherwise; ``method="exact"`` is defined
+        only for the exponential family.
+
+        :raises TypeError: when ``level`` is not a real scalar or ``method`` is not a
+            string.
+        :raises ValueError: when ``level`` is not strictly between 0 and 1, ``method``
+            is not one of the three methods, or ``method="exact"`` is requested outside
+            the exponential family (or on censored exponential data).
+        :raises NotImplementedError: when ``method="profile"`` is requested for a
+            quantity or scale without a profile reparameterization.
+        """
         level = _validated_level(level)
         method = _validated_method(method)
         model = self._model
@@ -736,6 +909,13 @@ class FitUncertainty:
         return DerivedEstimate(estimate, lower, upper, "profile", level, lower_open, upper_open)
 
     def _delta_error(self, quantity: Callable[[tuple[float, ...]], float]) -> float:
+        """Return the delta-method standard error of ``quantity``.
+
+        The gradient of ``quantity`` at the estimates is a Richardson-extrapolated
+        central difference with step ``_GRADIENT_STEP`` standard errors per parameter,
+        capped at ``_GRADIENT_RELATIVE_LIMIT`` of a positive parameter; the error is
+        the square root of the gradient's quadratic form under the covariance.
+        """
         steps = tuple(
             _GRADIENT_STEP * sqrt(self.covariance[index][index])
             if not positive
@@ -751,6 +931,12 @@ class FitUncertainty:
     def _exact_derived(
         self, kind: str, argument: float, level: float, estimate: float
     ) -> DerivedEstimate:
+        """Return the exact interval of a derived exponential quantity.
+
+        The exponential mean, quantiles and survival are all decreasing in the rate, so
+        the rate interval's upper endpoint maps to the quantity's lower bound and vice
+        versa.
+        """
         rate_lower, rate_upper = self._exact_rate_interval(level)
         # The exponential mean, quantiles and survival are all decreasing in the rate.
         quantity = self._quantity(kind, argument)
@@ -778,6 +964,14 @@ def _wald_bounds(scale: str, estimate: float, error: float, z: float) -> tuple[f
 def _from_model(
     family: FamilyId, model: Model, theta: tuple[float, ...]
 ) -> FitUncertainty | UncertaintyUnavailable:
+    """Build the :class:`FitUncertainty` of ``theta`` for ``model``, or say why not.
+
+    Inverts the negative Hessian (the observed information) at ``theta``.  An
+    ``ArithmeticError``/``ValueError`` from the evaluation, a non-finite information
+    matrix or a non-invertible one becomes the matching :class:`UncertaintyUnavailable`
+    reason (:attr:`~uncertainty.UncertaintyUnavailableReason.NOT_COMPUTABLE`,
+    ``NOT_POSITIVE_DEFINITE`` or ``SINGULAR_INFORMATION``), never an exception.
+    """
     try:
         evaluation = model.evaluate(theta)
     except (ArithmeticError, ValueError):
@@ -824,7 +1018,18 @@ def compute_uncertainty(
 def exponential_uncertainty(
     rate: float, events: int, total_time: float, censored: int
 ) -> FitUncertainty | UncertaintyUnavailable:
-    """Return the uncertainty of an exponential fit from its sufficient statistics."""
+    """Return the uncertainty of an exponential fit from its sufficient statistics.
+
+    ``rate`` is the fitted rate (in per-time-unit), ``events`` the number of exact
+    observations, ``total_time`` the total time on test and ``censored`` the number of
+    right-censored observations; ``censored == 0`` is what enables ``method="exact"``.
+
+    Example::
+
+        >>> uncertainty = exponential_uncertainty(0.4, 4, 10.0, 0)
+        >>> uncertainty.standard_errors["rate"]
+        0.2
+    """
 
     return _from_model(
         FamilyId.EXPONENTIAL, ExponentialModel(events, total_time, censored), (rate,)

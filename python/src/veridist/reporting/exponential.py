@@ -1,4 +1,14 @@
-"""Safe, closed-catalog HTML rendering for the exponential MLE vertical."""
+"""Safe, closed-catalog HTML rendering for the exponential MLE vertical.
+
+The renderer escapes every untrusted string, emits the fit's machine facts as
+``data-machine-value`` attributes on a fixed 14-key schema (``REPORT_KEYS``),
+and picks its language, title, heading and failure message only from the
+explicit :class:`ReportLocale` argument. Persian (``fa``) renders right-to-
+left with every machine value, identifier and formula isolated left-to-right
+inside ``<bdi>`` elements; English and German render left-to-right. Nothing
+in the output depends on the caller's environment locale, and a locale or
+result the catalogs do not cover is refused rather than fallen back on.
+"""
 
 from __future__ import annotations
 
@@ -173,6 +183,14 @@ _FAILURE_MESSAGES: Final[Mapping[ReportLocale, Mapping[str, str]]] = MappingProx
 
 
 def _machine_number(value: float) -> str:
+    """Render one report number as its exact machine representation.
+
+    :param value: the finite real number to render.
+    :returns: ``repr(value)`` -- the shortest string that round-trips, so the
+        ``data-machine-value`` attribute never hides precision.
+    :raises ValueError: when ``value`` is not finite (``inf``, ``-inf`` or
+        ``nan``): a report fact must be a finite number.
+    """
     if not isfinite(value):
         raise ValueError("report facts must be finite")
     return repr(value)
@@ -207,6 +225,17 @@ def _validate_result(result: ExponentialFit) -> None:
 
 
 def _machine_facts(result: ExponentialFit) -> tuple[dict[str, str], str]:
+    """Project one validated fit result onto the fixed report key schema.
+
+    :param result: an exact :class:`ExponentialFitSuccess` or
+        :class:`ExponentialFitFailure` (revalidated by the caller).
+    :returns: a two-tuple ``(facts, failure_message_code)`` where ``facts``
+        maps every :data:`REPORT_KEYS` entry in order to its machine string
+        (numbers via :func:`_machine_number`, counts via ``str``, unavailable
+        facts as the literal ``"unavailable"``), and ``failure_message_code``
+        is the locale catalog key of the failure message (``"failure.NONE"``
+        for a success).
+    """
     if type(result) is ExponentialFitSuccess:
         return (
             {
@@ -251,11 +280,60 @@ def _machine_facts(result: ExponentialFit) -> tuple[dict[str, str], str]:
 
 
 def _latin(value: str) -> str:
+    """Wrap one string in an escaped left-to-right isolate for RTL layouts.
+
+    :param value: the machine value, key or formula to isolate.
+    :returns: an escaped ``<bdi dir="ltr" class="latin">`` span, so a Persian
+        (RTL) report never lets Latin digits, keys or the formula reverse.
+    """
     return f'<bdi dir="ltr" class="latin">{escape(value, quote=True)}</bdi>'
 
 
 def render_exponential_report(result: ExponentialFit, locale: ReportLocale) -> str:
-    """Render a pure escaped HTML report for one explicitly selected locale."""
+    """Render a pure escaped HTML report for one explicitly selected locale.
+
+    The output is a complete standalone document: a fixed 14-key fact schema
+    (:data:`REPORT_KEYS`) emitted as ``data-report-key`` / ``data-label-key``
+    / ``data-machine-value`` attributes, a localized title, heading and
+    failure message, and one inline stylesheet. Every string that can carry
+    untrusted text is HTML-escaped, and every machine value, report key and
+    the likelihood formula is isolated left-to-right in a ``<bdi>`` element,
+    so the Persian locale can render right-to-left without reversing any
+    Latin run. The locale selects language, direction, labels and failure
+    message from the closed catalogs; there is no fallback and no dependence
+    on the caller's environment locale.
+
+    :param result: an exact :class:`ExponentialFitSuccess` or
+        :class:`ExponentialFitFailure` from
+        :func:`~veridist.families.exponential.fit_exponential`; it is
+        revalidated before crossing the HTML boundary.
+    :param locale: the exact :class:`ReportLocale` member to render in
+        (``en``, ``fa`` or ``de``).
+    :returns: the complete HTML document as a ``str``.
+    :raises TypeError: when ``locale`` is not an exact ``ReportLocale``
+        (subclasses and strings are refused) or ``result`` is not an exact
+        exponential fit result type.
+    :raises ValueError: when a report fact is not finite, or the fact schema
+        does not satisfy the fixed :data:`REPORT_KEYS` contract.
+
+    Example::
+
+        >>> from decimal import Decimal
+        >>> from veridist.domain.lifetimes import ExactLifetime
+        >>> from veridist.families.exponential import fit_exponential
+        >>> from veridist.reporting import ReportLocale, render_exponential_report
+        >>> result = fit_exponential((ExactLifetime(Decimal("2")),))
+        >>> html = render_exponential_report(result, ReportLocale.EN)
+        >>> html.startswith("<!doctype html>")
+        True
+        >>> '<html lang="en" dir="ltr">' in html
+        True
+        >>> fa = render_exponential_report(result, ReportLocale.FA)
+        >>> '<html lang="fa" dir="rtl">' in fa
+        True
+        >>> 'data-report-key="rate"' in html
+        True
+    """
 
     if type(locale) is not ReportLocale:
         raise TypeError("locale must be an exact ReportLocale")

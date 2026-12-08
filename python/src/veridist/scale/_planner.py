@@ -76,6 +76,8 @@ LOG_DOMAIN_LIMIT: Final = 20.0
 """The search domain is ``log k`` within plus and minus this limit, as in the in-memory fits."""
 
 MAX_EXPANSION_PASSES: Final = len(EXPANSION_LOG_LIMITS)
+"""The most expansion passes: one per entry of ``EXPANSION_LOG_LIMITS``."""
+
 MAX_NEWTON_PASSES: Final = 12
 """Iteration cap of the Newton passes."""
 
@@ -86,7 +88,10 @@ MAX_HERMITE_BISECTIONS: Final = 100
 """Bisection cap for the root of the Hermite interpolant (resolution is reached long before)."""
 
 MINIMUM_PASSES: Final = 3
+"""The fewest passes the plan can read: the pilot, the grid and one iteration."""
+
 MAXIMUM_PASSES: Final = 2 + MAX_EXPANSION_PASSES + MAX_NEWTON_PASSES
+"""The most passes the plan can read: pilot, grid, expansions and Newton iterations."""
 
 
 def plan_identity() -> tuple[object, ...]:
@@ -95,6 +100,17 @@ def plan_identity() -> tuple[object, ...]:
     Two runs that share it and the exact sums of every pass take the same passes, so a
     stored pass is only replayed under the plan that made it. Floats are their exact
     hexadecimal form.
+
+    Example::
+
+        >>> from veridist.scale._planner import GRID_POINTS, plan_identity
+        >>> identity = plan_identity()
+        >>> len(identity)
+        7
+        >>> identity[0] == GRID_POINTS  # the grid size fixes the first record entry
+        True
+        >>> identity == plan_identity()  # canonical: equal plans, equal records
+        True
     """
 
     return (
@@ -172,6 +188,13 @@ class PassLedger:
     def __init__(
         self, partitions: tuple[Partition, ...], pass_budget: int, bounds: PlanBounds
     ) -> None:
+        """A ledger over ``partitions`` under ``pass_budget`` passes within ``bounds``.
+
+        :param partitions: the partitions of the source, in canonical order; every
+            begun pass reads all of them.
+        :param pass_budget: the most passes the fit may read.
+        :param bounds: the plan's ``PlanBounds`` from :func:`plan_passes`.
+        """
         self._partitions = partitions
         self._budget = pass_budget
         self._bounds = bounds
@@ -180,6 +203,7 @@ class PassLedger:
 
     @property
     def pass_count(self) -> int:
+        """The number of passes begun so far."""
         return self._enforcer.actual_pass_count
 
     def begin(
@@ -274,7 +298,22 @@ Evaluator = Callable[[PassRequest], list[ProfileSums]]
 
 
 def score(parameter: float, sums: ProfileSums, mean_w: float) -> tuple[float, float]:
-    """``g(k)`` and ``g'(k)`` (the profile score per observation) from the sums."""
+    """``g(k)`` and ``g'(k)`` (the profile score per observation) from the sums.
+
+    :param parameter: the candidate ``k > 0``.
+    :param sums: the finalized sums ``S0``, ``S1``, ``S2`` of the pass that evaluated
+        ``k`` (``e = exp(k w)`` with ``w`` the centred observations).
+    :param mean_w: the mean of the centred observations.
+    :returns: ``(g(k), g'(k))`` with ``g(k) = 1/k - S1/S0 + mean(w)`` and
+        ``g'(k) = -(1/k**2 + weighted variance)``; the variance is floored at zero so
+        that rounding of the sums cannot make it negative.
+
+    Example::
+
+        >>> from veridist.scale._planner import ProfileSums, score
+        >>> score(2.0, ProfileSums(2.0, 1.0, 1.0), 0.0)  # 1/2 - 1/2 and -(1/4 + 1/4)
+        (0.0, -0.5)
+    """
 
     first = sums.s1 / sums.s0
     second = sums.s2 / sums.s0
@@ -301,6 +340,14 @@ def hermite_root(low: ProfileNode, high: ProfileNode) -> float:
     built in the logarithm of the parameter, from the values and the slopes ``k g'(k)`` at the
     ends only (no data is read). The bisection is capped at ``MAX_HERMITE_BISECTIONS``
     halvings and stops when the midpoint is no longer strictly inside the interval.
+
+    Example::
+
+        >>> from veridist.scale._planner import ProfileNode, hermite_root
+        >>> low = ProfileNode(1.0, 1.0, -1.0)
+        >>> high = ProfileNode(2.718281828459045, -1.0, -1.0)
+        >>> round(hermite_root(low, high), 6)
+        1.821656
     """
 
     start = log(low.parameter)
@@ -309,6 +356,7 @@ def hermite_root(low: ProfileNode, high: ProfileNode) -> float:
     high_slope = high.parameter * high.slope
 
     def interpolant(point: float) -> float:
+        """The cubic Hermite interpolant of ``g`` at ``point`` (the log of ``k``)."""
         t = (point - start) / width
         t2, t3 = t * t, t * t * t
         return (
@@ -331,6 +379,8 @@ def hermite_root(low: ProfileNode, high: ProfileNode) -> float:
 
 
 def _initial_logs() -> tuple[float, ...]:
+    """Ascending ``log k`` of the first grid: ``GRID_POINTS`` points spanning
+    ``[-INITIAL_LOG_WINDOW, INITIAL_LOG_WINDOW]``, both ends included."""
     count = GRID_POINTS
     return tuple(
         -INITIAL_LOG_WINDOW + 2.0 * INITIAL_LOG_WINDOW * index / (count - 1)
@@ -362,6 +412,11 @@ def _evaluate_nodes(
     logs: tuple[float, ...],
     mean_w: float,
 ) -> list[ProfileNode]:
+    """One pass for the candidates ``exp(logs)``, as scored :class:`ProfileNode` instances.
+
+    ``evaluate`` returns the sums in the order of the candidates; the scores come
+    from :func:`score` with ``mean_w``.
+    """
     parameters = tuple(exp(value) for value in logs)
     sums = evaluate(PassRequest(role, parameters, logs[0], logs[-1]))
     return [
