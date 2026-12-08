@@ -61,6 +61,9 @@ Veridist release record.
   `RightCensoredValue` take 16 bytes more each in memory. The CSV adapter,
   which measures the retained size of its chunks, therefore needs a slightly
   larger `chunk_bytes` for the smallest chunks.
+- The top-level package docstring now names the `veridist.inference` and
+  `veridist.scale` submodules and what each provides; inference names are
+  imported from `veridist.inference` as before.
 
 ### Fixed
 
@@ -83,13 +86,39 @@ Veridist release record.
   `fit_gamma`, `fit_normal` and `fit_gumbel_right` already did. Previously the
   uncensored case fell through the closed form to `OPTIMIZER_EXHAUSTED` and a
   censored case drifted to `BOUNDARY_SOLUTION`. Non-degenerate fits are
-  unchanged; the scale engine's lognormal state fit is unchanged.
+  unchanged.
+- The scale engine's lognormal state fit now reports identical-value samples
+  as `LognormalFitFailureCode.DEGENERATE_SAMPLE`, the code the in-memory
+  `fit_lognormal` reports and that the scale engine's normal and gamma state
+  fits already reported; previously it reported `OPTIMIZER_EXHAUSTED`. The
+  state holds only the logarithms, so two distinct values whose logarithms
+  round to one double are also `DEGENERATE_SAMPLE` at scale, where the
+  in-memory fit reports `OPTIMIZER_EXHAUSTED`. Non-degenerate fits are
+  unchanged.
 - `fit_weibull` validates `fixed_shape` before optimizing: a value that is not
   a real number raises `TypeError`, and a real value that is not finite and
   positive raises `ValueError`, instead of being converted into the statistical
   `OPTIMIZER_EXHAUSTED` failure. `fixed_shape=None` (the default) still
   estimates the shape, and genuine numerical failures, for example a huge fixed
   shape whose likelihood overflows, still report `OPTIMIZER_EXHAUSTED`.
+- A typed veridist failure raised by a reducer or sink itself (for example an
+  `EngineContractError` from `reduce` or `decode_state`) now propagates with
+  its original type and code instead of being relabelled `REDUCER_FAILURE` /
+  `SINK_FAILURE`; non-typed errors keep wrapping as before.
+- `veridist.scale`: `enclose` refuses a non-positive row count with
+  `ValueError` instead of raising `ZeroDivisionError`.
+- `veridist.families`: a profile interval — parameter or derived quantity —
+  whose maximum log-likelihood cannot be evaluated at the fitted parameters
+  reports an unbounded interval (both `*_unbounded` flags set) instead of
+  surfacing a raw `OverflowError`.
+- The Parquet content fingerprint (`content_hash=True`) now refuses a file
+  that yields fewer bytes than its metadata claims with `ScaleSourceError`
+  `SOURCE_UNREADABLE`, instead of silently hashing a truncated read.
+- The SQLite checkpoint and partition-state store read paths open with
+  `mode=rw`: a database removed between the existence check and the open is
+  reported missing (`CHECKPOINT_NOT_FOUND`; `STORE_STORAGE_FAILED` for the
+  partition store) and the read no longer leaves an empty database file
+  behind. Write and create paths are unchanged.
 
 ## [2.2.1] - 2026-10-25
 
