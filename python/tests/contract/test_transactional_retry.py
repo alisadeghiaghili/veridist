@@ -102,6 +102,39 @@ class AlwaysUncertainStore(InMemoryCheckpointStore):
         raise CheckpointCommitUncertain("no commit acknowledgement")
 
 
+class FailingReducer(IntegerSumReducer):
+    """A reducer that raises one configured error from every entry point."""
+
+    def __init__(self, error: BaseException) -> None:
+        super().__init__()
+        self.error = error
+
+    def decode_state(self, state: bytes) -> int:
+        raise self.error
+
+    def reduce(self, accumulator: int, payload: bytes) -> int:
+        raise self.error
+
+    def encode_state(self, accumulator: int) -> bytes:
+        raise self.error
+
+
+class FailingSink(IdempotentSink):
+    """A sink that raises one configured error from its effect."""
+
+    def __init__(self, error: BaseException) -> None:
+        self.error = error
+
+    def apply_once(
+        self,
+        operation_token: str,
+        operation_digest: str,
+        payload: bytes,
+    ) -> SinkResult:
+        del operation_token, operation_digest, payload
+        raise self.error
+
+
 class RecordingSink(IdempotentSink):
     def __init__(self, *, already_applied: bool = False) -> None:
         self.calls: list[tuple[str, str, bytes]] = []
@@ -314,6 +347,83 @@ class TransactionalRetryContractTests(unittest.TestCase):
         self.assertIs(caught.exception.code, FailureCode.CHECKPOINT_CONFLICT)
         self.assertIs(store.read(), committed)
         self.assertEqual(store.write_count, 1)
+
+    def test_ds08_a_reducer_contract_failure_keeps_its_own_type_and_code(self) -> None:
+        original = EngineContractError(FailureCode.ACCUMULATOR_SCHEMA_MISMATCH)
+        store = InMemoryCheckpointStore(initial_record())
+
+        with self.assertRaises(EngineContractError) as caught:
+            apply_pure_update(
+                store=store,
+                source_revision=SOURCE_REVISION,
+                payload=b"2",
+                payload_sha256=digest(b"2"),
+                row_start=0,
+                row_stop=1,
+                operation_token="chunk-1",
+                reducer=FailingReducer(original),
+            )
+
+        self.assertIs(caught.exception, original)
+        self.assertIs(caught.exception.code, FailureCode.ACCUMULATOR_SCHEMA_MISMATCH)
+        self.assertNotEqual(caught.exception.code, FailureCode.REDUCER_FAILURE)
+        self.assertEqual(store.write_count, 0)
+
+    def test_ds08_a_sink_contract_failure_keeps_its_own_type_and_code(self) -> None:
+        original = EngineContractError(FailureCode.CANCELLED)
+        store = InMemoryCheckpointStore(initial_record())
+
+        with self.assertRaises(EngineContractError) as caught:
+            apply_sink_update(
+                store=store,
+                sink=FailingSink(original),
+                source_revision=SOURCE_REVISION,
+                payload=b"external-effect",
+                payload_sha256=digest(b"external-effect"),
+                row_start=0,
+                row_stop=1,
+                operation_token="chunk-1",
+            )
+
+        self.assertIs(caught.exception, original)
+        self.assertIs(caught.exception.code, FailureCode.CANCELLED)
+        self.assertNotEqual(caught.exception.code, FailureCode.SINK_FAILURE)
+        self.assertEqual(store.write_count, 0)
+
+    def test_ds08_transient_builtin_errors_still_wrap_as_typed_failures(self) -> None:
+        store = InMemoryCheckpointStore(initial_record())
+        with self.assertRaises(EngineContractError) as reducer_error:
+            apply_pure_update(
+                store=store,
+                source_revision=SOURCE_REVISION,
+                payload=b"2",
+                payload_sha256=digest(b"2"),
+                row_start=0,
+                row_stop=1,
+                operation_token="chunk-1",
+                reducer=FailingReducer(OSError("the disk went away")),
+            )
+        self.assertIs(reducer_error.exception.code, FailureCode.REDUCER_FAILURE)
+        self.assertEqual(reducer_error.exception.context["failure_type"], "OSError")
+        self.assertIsNone(reducer_error.exception.__cause__)
+        self.assertEqual(store.write_count, 0)
+
+        fresh = InMemoryCheckpointStore(initial_record())
+        with self.assertRaises(EngineContractError) as sink_error:
+            apply_sink_update(
+                store=fresh,
+                sink=FailingSink(OSError("the sink went away")),
+                source_revision=SOURCE_REVISION,
+                payload=b"external-effect",
+                payload_sha256=digest(b"external-effect"),
+                row_start=0,
+                row_stop=1,
+                operation_token="chunk-1",
+            )
+        self.assertIs(sink_error.exception.code, FailureCode.SINK_FAILURE)
+        self.assertEqual(sink_error.exception.context["failure_type"], "OSError")
+        self.assertIsNone(sink_error.exception.__cause__)
+        self.assertEqual(fresh.write_count, 0)
 
 
 if __name__ == "__main__":

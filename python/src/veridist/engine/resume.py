@@ -10,7 +10,12 @@ from veridist.engine.checkpoint import (
     CheckpointRecord,
     CheckpointStore,
 )
-from veridist.engine.errors import EngineContractError, FailureCode, safe_exception_type
+from veridist.engine.errors import (
+    EngineContractError,
+    FailureCode,
+    VeridistError,
+    safe_exception_type,
+)
 from veridist.engine.retry import PureReducer
 
 Accumulator = TypeVar("Accumulator")
@@ -147,6 +152,11 @@ def resume_checkpoint(
     _validate_compatibility(record, expected, reducer)
     try:
         accumulator = reducer.decode_state(record.state)
+    except VeridistError:
+        # A typed veridist failure raised by the reducer itself is a
+        # deterministic contract failure: it keeps its own type and code
+        # instead of being relabelled REDUCER_FAILURE.
+        raise
     except Exception as exc:
         raise EngineContractError(
             FailureCode.REDUCER_FAILURE,

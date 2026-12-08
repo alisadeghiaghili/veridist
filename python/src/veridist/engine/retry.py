@@ -13,7 +13,12 @@ from veridist.engine.checkpoint import (
     CheckpointRecord,
     CheckpointStore,
 )
-from veridist.engine.errors import EngineContractError, FailureCode, safe_exception_type
+from veridist.engine.errors import (
+    EngineContractError,
+    FailureCode,
+    VeridistError,
+    safe_exception_type,
+)
 
 Accumulator = TypeVar("Accumulator")
 
@@ -223,6 +228,11 @@ def apply_pure_update(
         decoded = reducer.decode_state(base.state)
         updated = reducer.reduce(decoded, payload)
         encoded = bytes(reducer.encode_state(updated))
+    except VeridistError:
+        # A typed veridist failure raised by the reducer itself is a
+        # deterministic contract failure: it keeps its own type and code
+        # instead of being relabelled REDUCER_FAILURE.
+        raise
     except Exception as exc:
         raise EngineContractError(
             FailureCode.REDUCER_FAILURE,
@@ -281,6 +291,10 @@ def apply_sink_update(
         return base
     try:
         result = sink.apply_once(operation_token, operation_digest, payload)
+    except VeridistError:
+        # As above: a typed veridist failure raised by the sink itself keeps
+        # its own type and code instead of being relabelled SINK_FAILURE.
+        raise
     except Exception as exc:
         raise EngineContractError(
             FailureCode.SINK_FAILURE,
