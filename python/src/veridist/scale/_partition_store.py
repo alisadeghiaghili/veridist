@@ -401,15 +401,23 @@ class SQLitePartitionStore:
         """Create the database (if needed) and write the job with its manifest, atomically.
 
         ``JOB_EXISTS`` when it already holds a job and ``STORE_FORMAT_UNSUPPORTED`` when it
-        holds anything else; a failed creation leaves no file that this call made.
+        holds anything else; a failed creation leaves no file that this call made. A file
+        that holds content this call did not write — a job committed by the winning creator
+        of the same race, or a foreign store — is refused and never removed.
         """
 
         text = _encode_components(components)
         entries = tuple(manifest)
         created = not self._exists()
+        holds_foreign = False
 
         def work(connection: sqlite3.Connection) -> None:
+            nonlocal holds_foreign
             if self._tables(connection):
+                # The tables belong to content this call did not write; whatever the
+                # stale existence check above believed, this file is not this call's to
+                # discard when the refusal below is raised.
+                holds_foreign = True
                 held = self._require_format(connection)
                 raise ScaleCheckpointError(
                     ScaleCheckpointErrorCode.JOB_EXISTS
@@ -444,7 +452,7 @@ class SQLitePartitionStore:
                 raise _storage_failed() from None
             self._transact(work, confirm, existing=False)
         except BaseException:
-            if created:
+            if created and not holds_foreign:
                 self._discard()
             raise
 

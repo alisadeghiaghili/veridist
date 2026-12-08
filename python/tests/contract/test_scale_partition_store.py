@@ -139,6 +139,39 @@ class JobTests(StoreCase):
         )
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_a_losing_creator_never_discards_a_committed_job(self) -> None:
+        # A creator whose existence check ran before another creator's commit finds the
+        # committed job inside its own transaction: JOB_EXISTS is raised and the
+        # committed file and job are left untouched — the stale check does not
+        # authorize removing content this call did not write.
+        self.started()
+        committed = self.store.read_job()
+        racer = SQLitePartitionStore(self.path)
+        with mock.patch.object(SQLitePartitionStore, "_exists", return_value=False):
+            self.expect(
+                racer.create_job, ScaleCheckpointErrorCode.JOB_EXISTS, "f" * 64, COMPONENTS, ()
+            )
+        self.assertEqual(self.store.read_job(), committed)
+
+    def test_a_losing_creator_never_discards_foreign_content(self) -> None:
+        # The same race against a store that holds foreign tables: the refusal stands
+        # and the foreign content survives.
+        sqlite3.connect(self.path).close()
+        execute(self.path, "CREATE TABLE foreign_table (x INTEGER)")
+        racer = SQLitePartitionStore(self.path)
+        with mock.patch.object(SQLitePartitionStore, "_exists", return_value=False):
+            self.expect(
+                racer.create_job,
+                ScaleCheckpointErrorCode.STORE_FORMAT_UNSUPPORTED,
+                "f" * 64,
+                COMPONENTS,
+                (),
+            )
+        names = {
+            row[0] for row in rows(self.path, "SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        self.assertEqual(names, {"foreign_table"})
+
     def test_the_parent_directories_are_made(self) -> None:
         store = SQLitePartitionStore(self.root / "a" / "b" / "job.db")
         store.create_job("d" * 64, COMPONENTS, MANIFEST)
