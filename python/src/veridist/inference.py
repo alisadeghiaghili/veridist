@@ -301,7 +301,9 @@ def _empirical_statistics(values: tuple[float, ...]) -> Mapping[GofStatistic, fl
         max((index + 1) / size - probability, probability - index / size)
         for index, probability in enumerate(probabilities)
     )
-    clipped = tuple(min(1.0 - 1e-15, max(1e-15, value)) for value in probabilities)
+    clipped = tuple(
+        min(1.0 - _PROBABILITY_MARGIN, max(_PROBABILITY_MARGIN, value)) for value in probabilities
+    )
     ad = (
         -size
         - sum(
