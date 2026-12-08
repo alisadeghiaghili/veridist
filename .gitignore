@@ -159,6 +159,7 @@ Thumbs.db
 config.local.py
 
 # Project specific
+.dsh-acl-recovery/
 result*.txt
 test_output/
 output/
