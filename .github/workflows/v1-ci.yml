@@ -55,12 +55,29 @@ jobs:
         run: >
           python -m pytest --cov=veridist --cov-branch
           --ignore=tests/docs/test_docs_toolchain.py
-          --cov-report=json:coverage.json
+          --cov-report=json:coverage.json --cov-report=xml:coverage.xml
       - name: Enforce coverage gates
         run: >
           python tools/check_coverage.py --project-root .
           --manifest quality/coverage-manifest.json
           --coverage-json coverage.json
+      - name: Enforce 100% coverage on changed lines
+        if: matrix.python-version == '3.11'
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          python -m pip install "diff-cover>=9,<10"
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_SHA" ]; then
+            BASE="$BASE_SHA"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            BASE="$BEFORE_SHA"
+          else
+            BASE="origin/main"
+          fi
+          diff-cover coverage.xml --compare-branch="$BASE" --fail-under=100
 
   tests-minimum:
     name: veridist / tests (minimum data libraries)

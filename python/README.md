@@ -190,11 +190,12 @@ Retained scale evidence for the strict CSV/Exponential path covers 10k, 100k, an
 | --- | --- |
 | Statistical reference and API contract tests | Numerical results, boundaries, and explicit failure behaviour. |
 | Coverage ≥95% | Required global line and branch coverage; numerical modules have stricter thresholds. |
+| 100% coverage on changed lines | `diff-cover --fail-under=100` requires every line and branch of code changed in the pull request or push to be covered. |
 | Mutation testing of the statistical core | Whether tests detect deliberately faulty code changes. |
 | Package build and installation checks | Whether release artifacts can be built and installed. |
 | Executable examples and multilingual documentation checks | Whether examples run and documentation builds. |
 
-The coverage badge states the required threshold, not a measured current percentage. The CI badge reports the main workflow status.
+The coverage badge states the required threshold, not a measured current percentage. The CI badge reports the main workflow status. The changed-lines gate is enforced by the `Enforce 100% coverage on changed lines` step of the `veridist / tests` job.
 
 ## Before adopting Veridist
 
