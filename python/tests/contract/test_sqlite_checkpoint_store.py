@@ -249,6 +249,40 @@ class SQLiteCheckpointStoreContractTests(unittest.TestCase):
                 SQLiteCheckpointStore(path).read()
             self.assertIs(missing_table.exception.code, FailureCode.CHECKPOINT_STORAGE_FAILED)
 
+    def test_ckpt_sql04_create_refuses_a_path_that_cannot_hold_the_file(self) -> None:
+        # The exclusive claim turns every operating-system failure to make the file
+        # into the typed storage failure: a directory in the way, and a path below a
+        # regular file (the parent directory cannot be created).
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            as_directory = root / "a-directory.sqlite3"
+            as_directory.mkdir()
+            with self.assertRaises(EngineContractError) as blocked:
+                SQLiteCheckpointStore.create(as_directory, initial_record())
+            self.assertIs(blocked.exception.code, FailureCode.CHECKPOINT_STORAGE_FAILED)
+            self.assertTrue(as_directory.is_dir())
+
+            regular = root / "regular-file"
+            regular.write_text("x", encoding="utf-8")
+            with self.assertRaises(EngineContractError) as unmakeable:
+                SQLiteCheckpointStore.create(regular / "checkpoint.sqlite3", initial_record())
+            self.assertIs(unmakeable.exception.code, FailureCode.CHECKPOINT_STORAGE_FAILED)
+            self.assertEqual(regular.read_text(encoding="utf-8"), "x")
+
+    def test_ckpt_sql04_a_stale_existence_check_cannot_destroy_a_committed_store(self) -> None:
+        # create() claims the file exclusively (O_CREAT | O_EXCL) instead of trusting an
+        # existence check: a creator whose check ran before another creator's commit gets
+        # CHECKPOINT_ALREADY_EXISTS and the committed store survives untouched.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "checkpoint.sqlite3"
+            store = SQLiteCheckpointStore.create(path, initial_record())
+            record = store.read()
+            with patch.object(Path, "exists", return_value=False):
+                with self.assertRaises(EngineContractError) as stale:
+                    SQLiteCheckpointStore.create(path, initial_record())
+            self.assertIs(stale.exception.code, FailureCode.CHECKPOINT_ALREADY_EXISTS)
+            self.assertEqual(SQLiteCheckpointStore(path).read(), record)
+
     def test_ckpt_sql04_rejects_invalid_timeout_and_generation_before_writing(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "checkpoint.sqlite3"

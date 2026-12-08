@@ -417,23 +417,31 @@ class SQLiteCheckpointStore:
     ) -> SQLiteCheckpointStore:
         """Create a new store with the schema and initial row in one transaction.
 
-        `sqlite3.connect` brings the file into existence as a side effect of
-        opening it, before any statement runs. Since `path` was confirmed
-        absent above, this call is always the one that created that file, so
-        any failure past this point deletes it again: a failed create leaves
-        either no file, or a file holding a fully valid record. It never
-        leaves a file with the table created but no row, or no table at all.
+        The file is claimed with an exclusive create (``O_CREAT | O_EXCL``) before
+        anything opens it, so this call is always the one that made the file it
+        writes: a store that already exists is ``CHECKPOINT_ALREADY_EXISTS`` and is
+        never opened, written or removed by this call — not even by a creator whose
+        existence check ran before another creator's commit. Any failure past the
+        claim deletes the file this call made: a failed create leaves either no
+        file, or a file holding a fully valid record. It never leaves a file with
+        the table created but no row, or no table at all.
         """
 
         store = cls(path, timeout=timeout)
         payload, checksum = store._encode(initial)
-        if store._path.exists():
-            raise EngineContractError(FailureCode.CHECKPOINT_ALREADY_EXISTS)
-        created_file = False
         try:
             store._path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            raise EngineContractError(FailureCode.CHECKPOINT_STORAGE_FAILED) from None
+        try:
+            descriptor = os.open(store._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+        except FileExistsError:
+            raise EngineContractError(FailureCode.CHECKPOINT_ALREADY_EXISTS) from None
+        except OSError:
+            raise EngineContractError(FailureCode.CHECKPOINT_STORAGE_FAILED) from None
+        os.close(descriptor)
+        try:
             with store._opened(write=True) as connection:
-                created_file = True
                 connection.execute("BEGIN IMMEDIATE")
                 try:
                     store._create_schema(connection)
@@ -449,20 +457,18 @@ class SQLiteCheckpointStore:
                         pass
                     raise
         except sqlite3.IntegrityError:
-            if created_file:
-                store._path.unlink(missing_ok=True)
+            # The claim made this file: whatever failed, it is this call's to remove.
+            store._path.unlink(missing_ok=True)
             raise EngineContractError(FailureCode.CHECKPOINT_ALREADY_EXISTS) from None
         except sqlite3.OperationalError as error:
-            if created_file:
-                store._path.unlink(missing_ok=True)
+            store._path.unlink(missing_ok=True)
             if "already exists" in str(error).casefold():
                 raise EngineContractError(FailureCode.CHECKPOINT_ALREADY_EXISTS) from None
             raise EngineContractError(
                 FailureCode.CHECKPOINT_STORAGE_FAILED, _sqlite_error_context(error)
             ) from None
         except OSError:
-            if created_file:
-                store._path.unlink(missing_ok=True)
+            store._path.unlink(missing_ok=True)
             raise EngineContractError(FailureCode.CHECKPOINT_STORAGE_FAILED) from None
         return store
 
