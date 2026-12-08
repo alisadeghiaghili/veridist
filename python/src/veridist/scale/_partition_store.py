@@ -233,14 +233,27 @@ class SQLitePartitionStore:
 
     @contextmanager
     def _opened(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
-        """One short-lived connection, always closed; durability is requested for writes."""
+        """One short-lived connection, always closed; durability is requested for writes.
+
+        Read paths open ``mode=rw``: a database that the existence check has since
+        lost is refused instead of being created empty behind the reader's back.
+        Write paths keep the plain open, because creation depends on it.
+        """
 
         connection: sqlite3.Connection | None = None
         try:
             try:
-                connection = sqlite3.connect(
-                    self._path, timeout=self._timeout, isolation_level=None
-                )
+                if write:
+                    connection = sqlite3.connect(
+                        self._path, timeout=self._timeout, isolation_level=None
+                    )
+                else:
+                    connection = sqlite3.connect(
+                        self._path.absolute().as_uri() + "?mode=rw",
+                        timeout=self._timeout,
+                        isolation_level=None,
+                        uri=True,
+                    )
             except OSError:
                 raise _storage_failed() from None
             if write:

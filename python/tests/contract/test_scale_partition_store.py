@@ -782,6 +782,24 @@ class StorageFailureTests(StoreCase):
                 self.assertTrue((error.detail or "").startswith("SQLITE_CANTOPEN"))
                 self.assertNotIn(str(self.root), str(error))
 
+    def test_a_read_racing_a_deletion_is_refused_and_creates_no_file(self) -> None:
+        # Reads open mode=rw: a database that the existence check has since lost is
+        # a storage failure, and the read never leaves an empty database behind.
+        for call, arguments in (
+            (self.store.read_job, ()),
+            (self.store.read_pass, (0, KEY)),
+            (self.store.read_ledger, ()),
+        ):
+            with (
+                self.subTest(call=call.__name__),
+                mock.patch.object(SQLitePartitionStore, "_exists", return_value=True),
+            ):
+                error = self.expect(
+                    call, ScaleCheckpointErrorCode.STORE_STORAGE_FAILED, *arguments
+                )
+                self.assertTrue((error.detail or "").startswith("SQLITE_CANTOPEN"))
+                self.assertFalse(self.path.exists())
+
     def test_a_file_that_is_not_a_database_is_a_storage_failure(self) -> None:
         self.path.write_bytes(b"this is not a database" * 100)
         error = self.expect(self.store.read_job, ScaleCheckpointErrorCode.STORE_STORAGE_FAILED)
