@@ -67,7 +67,9 @@ project defines, with no relaxed gates anywhere:
 **Each work package ends with a versioned release.** No WP merges as "done"
 while its capability sits unreleased; the release is part of the WP's exit
 criteria. Release versioning follows the existing 2.x line with semantic
-versioning:
+versioning. **The mapping below is superseded by the revised mapping in
+[Execution status and revised order](#execution-status-and-revised-order-2026-12-09)
+once the maintainer confirms release option A there:**
 
 | Work package | Release | Version | Nature |
 | --- | --- | --- | --- |
@@ -221,3 +223,96 @@ Effort: **S** ongoing.
    sequential (R1 before R2), and R2 branches from the released R1 tag.
 6. Effort labels are relative (S/M/L/XL), not calendar promises; ADR-0012
    records this as multi-year work.
+
+## Execution status and revised order (2026-12-09)
+
+### Completed on 2026-12-09
+
+- **WP-0 done** (#134, merged): December 2026 competitor sweep recorded in the
+  matrix; this plan committed.
+- **Unplanned infrastructure episode, resolved.** The ubuntu/macOS lanes broke
+  on every run after the runner-image refresh while windows stayed green.
+  Diagnosis (dependency-drift ruled out by a contract-safe `PIP_CONSTRAINT`
+  experiment; root cause captured via CI annotations): the current ubuntu
+  runners' kernel (`7.0.0-1020-azure`) surfaces an `O_CREAT | O_EXCL`
+  collision over an existing directory as `EEXIST`, and the SQLite checkpoint
+  claim misclassified it as `CHECKPOINT_ALREADY_EXISTS`. Fixed in #136
+  (merged; type-based classification, contract tests first, manifest
+  denominators updated; all lanes green afterwards). The manifest-update
+  workflow gap this exposed is closed by the `--write-denominators` helper in
+  #137.
+
+### Release decision (pending maintainer confirmation)
+
+`main` now carries a substantial **unreleased, CI-verified** increment:
+left/interval-censored and truncation observation types, column constructors,
+log-domain cdf/survival/window kernels, censored/truncation-aware chunked
+log-likelihood reduction, `CoarseningAssumption`, the `DATA_KIND_FIT_UNAVAILABLE`
+refusal contract, `veridist.inference.bootstrap_interval` (#127/#128), and the
+checkpoint classification fix (#136).
+
+- **Option A (recommended):** release current `main` as **2.3.0** first (the
+  "censoring data model" increment), then WP-1 onward follows the revised
+  mapping below. Smaller, more citable releases; merged user-facing value
+  ships immediately; the 2.2.0→2.2.1 history shows frequent small releases are
+  normal here.
+- **Option B:** keep the original mapping; bundle the unreleased increment
+  into 2.3.0 together with WP-1. Fewer release events, larger diffs, and the
+  merged censoring-data-model work waits on the scale-engine work.
+
+### Revised WP → version mapping (under option A)
+
+| Step | Release | Version | Content |
+| --- | --- | --- | --- |
+| R0 | R0 | 2.3.0 | Current `main`: censoring/truncation data model, log-domain kernels, chunked censored reduction, `bootstrap_interval`, #136 fix |
+| WP-1 | R1 | 2.4.0 | Right-censored fits in `veridist.scale` (G1) |
+| WP-2 | R2 | 2.5.0 | Censored GoF and adequacy (G2) |
+| WP-3 | R3 | 2.6.0 | Fit support for left/interval censoring and truncation windows (G3). **Scope note:** the observation types, windows, column constructors and log-domain kernels already exist (#127/#128); WP-3 reduces to ADR-0008 promotion plus fit orchestration and per-combination reference cells |
+| WP-4 | R4 | 2.7.0 | Uncertainty depth (G4). **Scope note:** single-parameter `bootstrap_interval` already exists; WP-4 reduces to multi-parameter/declared-family CIs, scale-side uncertainty, and the fallback estimator |
+| WP-5 | R5 | 2.8.0 | Ranked multi-model workflow (G5) |
+| WP-6 | R6 | 2.9.0 | Plotting extra (G6) |
+| WP-7 | R7a/b/… | 2.10.0, 2.11.0, … | Legacy migration waves (G7) |
+| WP-8 | R8 | 3.0.0 | Weibull AFT regression (G8) |
+| WP-9 | R9 | 3.1.0 | Mixtures / zero-inflation (G9) |
+
+Sequencing rules 1–6 are unchanged; rule 5's release chain now starts at R0.
+
+### Immediate execution list (in order)
+
+1. **E1 — merge #137** when its CI is green (watcher active).
+2. **E2 — local cleanup:** remove the diagnostic worktree (`.pip-tmp/clean-wt`),
+   `.venv`/`.venv-uv`, `.pip-tmp`, `.artifacts-tmp`, and the diagnostic branch
+   after #135's closure is recorded.
+3. **E3 — decision (maintainer):** the local `main` has diverged from
+   `origin/main` (35 unpushed local commits); reset, reconcile, or keep.
+4. **E4 — decision (maintainer):** release option A or B. Under A, prepare
+   R0 as `chore(release): prepare 2.3.0` following the 2.2.1 precedent:
+   version bump, CHANGELOG release section, `KNOWN_LIMITS*` sync check, the
+   full ADR-0010 gate set, then tag.
+5. **E5 — decision (maintainer):** the internal `ado` mirror has received
+   none of this work (all pushes went to GitHub `origin`); mirror or not.
+6. **E6 — start WP-1** (TDD vertical): RED tests for censored ingestion in the
+   scale engine → bounded-batch censored accumulation → digest identity across
+   batch size/partition/executor/resume → censored cells in the evidence
+   ladder → `KNOWN_LIMITS` and matrix update in the same change → release R1.
+
+### Side tracks (parallelizable between work packages)
+
+- **S1 — ADR-0014 source-lock tool (M).** Gates every publishable competitive
+  claim; required before the matrix leaves internal-draft status. Can be built
+  between WPs; do it before any public comparison.
+- **S2 — CSV schema-lint CI guard for the competitive matrix (S, optional).**
+  Mechanical validation of the 9-field schema on every matrix change.
+- **S3 — legacy frozen suite (out of scope).** The legacy `distfit_pro` suite
+  is knowingly broken and its gate tolerates completed failures by design;
+  revisit only if a decision exists to revive it.
+
+### Per-WP execution contract (unchanged, restated for execution)
+
+RED specification test first in its own commit; implementation second; kebab-case
+branch; coverage ≥95% global / ≥98% critical / ≥90% per file and mutation ≥80%
+with no waivers; complete docstrings with typed failures and provenance; EN
+canonical with FA/DE parity (missing keys fail CI); Sphinx `-W -n` + linkcheck +
+executable examples + RTL render checks before tagging; ADR-0010 gate set at
+every release; `KNOWN_LIMITS*` and the capability matrix updated in the same
+change as the first public cell.
