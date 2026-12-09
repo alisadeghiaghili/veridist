@@ -25,7 +25,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from veridist.families.exponential import ExponentialFitSuccess
-from veridist.scale import NumpySource, fit
+from veridist.scale import NumpySource, ProcessExecutor, ThreadExecutor, fit
 from veridist.scale._arrow import ArrowSource, ParquetSource
 from veridist.scale._duckdb import DuckDBSource
 from veridist.scale._errors import (
@@ -377,6 +377,36 @@ class CensoredFileSourceCrossTests(unittest.TestCase):
         self.assertEqual(result.scale.source_kind, "parquet")
         self.assertIsNotNone(result.scale.state)
         self.assertEqual(result.scale.state.state_tag, "scale.exponential.censored")
+
+
+class CensoredExecutorInvarianceTests(unittest.TestCase):
+    """The executors fold the same state as the serial read (WP-1 exit: identity)."""
+
+    def setUp(self) -> None:
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.path = _write_parquet(Path(self._directory.name), row_group_size=2)
+
+    def source(self) -> ParquetSource:
+        return ParquetSource(self.path, "x", status_column="s")
+
+    def test_threads_give_the_serial_result(self) -> None:
+        base = fit(self.source(), "exponential")
+        threaded = fit(self.source(), "exponential", executor=ThreadExecutor(2))
+        self.assertEqual(threaded.fit, base.fit)
+        self.assertEqual(
+            threaded.scale.state.digest_sha256, base.scale.state.digest_sha256
+        )
+        self.assertEqual(threaded.scale.row_count, base.scale.row_count)
+
+    def test_processes_give_the_serial_result(self) -> None:
+        base = fit(self.source(), "exponential")
+        parallel = fit(self.source(), "exponential", executor=ProcessExecutor(2))
+        self.assertEqual(parallel.fit, base.fit)
+        self.assertEqual(
+            parallel.scale.state.digest_sha256, base.scale.state.digest_sha256
+        )
+        self.assertEqual(parallel.scale.row_count, base.scale.row_count)
 
 
 if __name__ == "__main__":

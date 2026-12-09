@@ -41,6 +41,7 @@ from tests.unit.scale_fit_oracle import (
     gaussian_estimates,
     observations,
 )
+from veridist import ExactLifetime, RightCensoredLifetime
 from veridist.families import fit as in_memory_fit
 from veridist.families.registry import FamilyId
 from veridist.families.uncertainty import FitUncertainty, UncertaintyUnavailable
@@ -352,6 +353,105 @@ class ParquetDifferentialTests(Comparison):
                     tolerance = 1e-6 if family is FamilyId.GAMMA else 1e-13
                     for name, value in memory.parameters.items():
                         self.assertClose(actual.parameters[name], value, tolerance, name)
+
+
+class CensoredExponentialDifferentialTests(Comparison):
+    """The censored vertical: the scale fit is the in-memory fit, bit for bit.
+
+    Both paths divide the event count by the total time on test, and the total is
+    the same binary64 on these data (the exact integer sum of the scale state
+    rounds once, which the compensated sum of the in-memory path reproduces), so
+    every reported quantity — estimate, likelihood, covariance, standard errors
+    and intervals — is equal, not merely close.
+    """
+
+    @staticmethod
+    def observations(
+        times: np.ndarray, status: np.ndarray
+    ) -> list[ExactLifetime | RightCensoredLifetime]:
+        return [
+            ExactLifetime(float(time)) if event else RightCensoredLifetime(float(time))
+            for time, event in zip(times, status, strict=True)
+        ]
+
+    def assert_identical(self, result: Any, memory: Any) -> None:
+        self.assertIs(type(result), type(memory))
+        self.assertEqual(result, memory)
+        self.assertEqual(result.converged, memory.converged)
+        self.assertEqual(result.log_likelihood, memory.log_likelihood)
+        self.assertEqual(
+            (result.observation_count, result.event_count, result.censored_count),
+            (memory.observation_count, memory.event_count, memory.censored_count),
+        )
+        left, right = memory.uncertainty(), result.uncertainty()
+        assert isinstance(left, FitUncertainty) and isinstance(right, FitUncertainty)
+        self.assertEqual(right.family, left.family)
+        self.assertEqual(right.parameter_names, left.parameter_names)
+        self.assertEqual(right.estimates, left.estimates)
+        self.assertEqual(right.covariance, left.covariance)
+        self.assertEqual(right.standard_errors, left.standard_errors)
+        for level, method in ((0.9, "wald"), (0.95, "wald"), (0.95, "profile")):
+            self.assertEqual(
+                right.interval_details(level, method), left.interval_details(level, method)
+            )
+
+    def test_the_censored_fit_is_bit_identical_to_the_in_memory_fit(self) -> None:
+        for seed in (1, 2, 3):
+            times = np.random.default_rng(seed).exponential(2.5, size=500)
+            status = np.ones(500, dtype=np.int64)
+            status[::3] = 0
+            with self.subTest(seed=seed):
+                memory = in_memory_fit(FamilyId.EXPONENTIAL, self.observations(times, status))
+                result = fit(NumpySource(times, status=status), "exponential").fit
+                self.assert_identical(result, memory)
+
+    def test_a_parquet_censored_layout_gives_the_array_result(self) -> None:
+        times = np.random.default_rng(7).exponential(2.0, size=300)
+        status = np.ones(300, dtype=np.int64)
+        status[::4] = 0
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            write_parquet(
+                folder / "a.parquet",
+                {"x": times[:170], "s": status[:170]},
+                row_group_size=64,
+            )
+            write_parquet(
+                folder / "b.parquet",
+                {"x": times[170:], "s": status[170:]},
+                row_group_size=50,
+            )
+            expected = fit(NumpySource(times, status=status), "exponential")
+            actual = fit(
+                ParquetSource(folder, "x", status_column="s"),
+                "exponential",
+                max_rows=33,
+            )
+        self.assertEqual(actual.fit, expected.fit)
+        self.assertEqual(
+            actual.scale.state.digest_sha256, expected.scale.state.digest_sha256
+        )
+        self.assert_identical(actual.fit, expected.fit)
+
+    def test_the_failure_codes_agree_on_both_paths(self) -> None:
+        # UNBOUNDED_LIKELIHOOD needs the total time on test to be zero: an event
+        # at zero next to a later censoring bounds the likelihood (rate 1/T).
+        cases = (
+            ("empty", np.array([]), np.array([], dtype=np.int64)),
+            ("all censored", np.array([2.0, 4.0]), np.array([0, 0])),
+            ("every event at zero", np.array([0.0, 0.0]), np.array([1, 1])),
+        )
+        for name, times, status in cases:
+            with self.subTest(case=name):
+                memory = in_memory_fit(FamilyId.EXPONENTIAL, self.observations(times, status))
+                result = fit(NumpySource(times, status=status), "exponential").fit
+                self.assertIs(type(result), type(memory))
+                self.assertEqual(result.code, memory.code)  # type: ignore[attr-defined]
+                self.assertEqual(
+                    (result.observation_count, result.event_count),  # type: ignore[attr-defined]
+                    (memory.observation_count, memory.event_count),  # type: ignore[attr-defined]
+                )
+                self.assertEqual(result.total_time, memory.total_time)  # type: ignore[attr-defined]
 
 
 if __name__ == "__main__":
