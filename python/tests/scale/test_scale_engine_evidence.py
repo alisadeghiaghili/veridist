@@ -65,6 +65,7 @@ def _sha(text: str) -> str:
 
 PARAMETERS = {
     "exponential": {"rate": 0.001},
+    "exponential_censored": {"rate": 0.001},
     "normal": {"mu": 1000.0, "sigma": 1000.0},
     "gamma": {"shape": 1.0, "scale": 1000.0},
     "lognormal": {"mu_log": 6.0, "sigma_log": 1.1},
@@ -76,11 +77,19 @@ CPU_COUNT = 4
 
 
 def _result(family: str, rows: int) -> dict[str, Any]:
-    return {
+    result = {
         "observation_count": rows,
         "parameters_hex": {name: value.hex() for name, value in PARAMETERS[family].items()},
         "log_likelihood_hex": (-5000.0).hex(),
     }
+    if family == CHECKER.CENSORED_FAMILY:
+        # Two thirds of the rows are events; the total time pins the rate exactly
+        # (rate = event_count / total_time), as the closed form requires.
+        events = rows * 2 // 3
+        result["event_count"] = events
+        result["censored_count"] = rows - events
+        result["total_time_hex"] = float(events * 1000).hex()
+    return result
 
 
 def _fit_passes(family: str) -> dict[str, Any]:
@@ -114,7 +123,7 @@ def _executor(kind: str, partitions: int, workers: int) -> dict[str, Any]:
 
 
 def _dataset(rows: int, name: str) -> dict[str, Any]:
-    layout = CHECKER.layouts(rows)[name]
+    layout = CHECKER.layouts(rows)[name[:1]]
     partitions = -(-rows // layout["row_group_rows"])
     files = -(-partitions // layout["groups_per_file"])
     return {
@@ -160,7 +169,8 @@ def _difference(value: float) -> dict[str, Any]:
 
 
 def _rung(rows: int, workers: int) -> dict[str, Any]:
-    families = CHECKER.families_at(rows)
+    families = CHECKER.families_at(rows, censored=True)
+    rung_censored = rows <= CHECKER.MULTI_PASS_MAX_ROWS
     a, b = _dataset(rows, "a"), _dataset(rows, "b")
     cells = [
         _cell(rows, family, kind, a["partitions"], workers)
@@ -196,16 +206,20 @@ def _rung(rows: int, workers: int) -> dict[str, Any]:
             {
                 "family": family,
                 "subsample_rows": min(rows, CHECKER.SUBSAMPLE_ROWS),
-                "subsample_sha256": _sha(f"sample-{rows}"),
+                "subsample_sha256": _sha(f"sample-{family}-{rows}"),
                 "parameters": {
                     name: _difference(value) for name, value in PARAMETERS[family].items()
                 },
                 "log_likelihood": _difference(-5000.0),
             }
         )
+    datasets: dict[str, Any] = {"a": a, "b": b}
+    if rung_censored:
+        datasets["a_censored"] = _dataset(rows, "a_censored")
+        datasets["b_censored"] = _dataset(rows, "b_censored")
     return {
         "rows": rows,
-        "datasets": {"a": a, "b": b},
+        "datasets": datasets,
         "cells": cells,
         "invariance": invariance,
         "references": references,
@@ -300,7 +314,7 @@ def _artifact(*, rows: tuple[int, ...], workers: int, top_rung: bool = False) ->
     by_rows = {rung["rows"]: rung for rung in rungs}
     profile_rows = max(count for count in rows if count <= CHECKER.PROFILE_MAX_ROWS)
     value: dict[str, Any] = {
-        "schema_version": "1",
+        "schema_version": "2",
         "run": {
             "git_sha": _head(),
             "candidate_git_sha": _head(),
@@ -325,7 +339,7 @@ def _artifact(*, rows: tuple[int, ...], workers: int, top_rung: bool = False) ->
                 "inference_pass_budget": 6,
             },
         },
-        "generator": dict(CHECKER.GENERATOR),
+        "generator": {**dict(CHECKER.GENERATOR), "status": dict(CHECKER.GENERATOR_STATUS)},
         "rungs": rungs,
         "mpmath_reference": _mpmath(),
         "inference": {
@@ -404,9 +418,21 @@ class CheckerAcceptanceTests(unittest.TestCase):
         top = _find_rung(artifact, CHECKER.TOP_RUNG)
         self.assertEqual({cell["family"] for cell in top["cells"]}, set(CHECKER.ONE_PASS_FAMILIES))
         self.assertEqual(len(top["cells"]), 8)
-        self.assertEqual(len(_find_rung(artifact, 100_000_000)["cells"]), 12)
+        self.assertEqual(len(_find_rung(artifact, 100_000_000)["cells"]), 14)
         self.assertEqual(artifact["inference"]["gof"]["rows"], CHECKER.TOP_RUNG)
         self.assertEqual(artifact["inference"]["profile"]["rows"], 100_000_000)
+
+    def test_the_censored_family_joins_the_standard_rungs_only(self) -> None:
+        artifact = _base("top")
+        for count in CHECKER.STANDARD_LADDER:
+            rung = _find_rung(artifact, count)
+            families = {cell["family"] for cell in rung["cells"]}
+            with self.subTest(rows=count):
+                self.assertIn(CHECKER.CENSORED_FAMILY, families)
+                self.assertEqual(set(rung["datasets"]), {"a", "b", "a_censored", "b_censored"})
+        top = _find_rung(artifact, CHECKER.TOP_RUNG)
+        self.assertNotIn(CHECKER.CENSORED_FAMILY, {cell["family"] for cell in top["cells"]})
+        self.assertEqual(set(top["datasets"]), {"a", "b"})
 
 
 class CheckerRejectionTests(unittest.TestCase):
@@ -445,7 +471,8 @@ class CheckerRejectionTests(unittest.TestCase):
     # ---------------------------------------------------------------- artifact and run
 
     def test_artifact_envelope(self) -> None:
-        self.reject(lambda v: v.update(schema_version="2"), "schema version 1")
+        self.reject(lambda v: v.update(schema_version="3"), "schema version")
+        self.reject(lambda v: v.update(schema_version="1"), "generator contract")
         self.reject(lambda v: v.update(artifact_sha256="0" * 64), "digest mismatch", reseal=False)
         self.reject(lambda v: v["run"].update(platform="C:/runner"), "path leaked")
         self.reject(lambda v: v.update(extra=1), "schema keys invalid")
@@ -618,6 +645,74 @@ class CheckerRejectionTests(unittest.TestCase):
                         }
                     ),
                     "layouts hold identical files",
+                ),
+            }
+        )
+
+    def test_censored_facts_and_datasets(self) -> None:
+        rows = SMOKE_ROWS[0]
+
+        def cell(value: dict[str, Any], kind: str = "serial") -> Any:
+            return _find_cell(value, rows, RUNNER.CENSORED_FAMILY, kind)
+
+        self.reject_all(
+            {
+                "missing censored cell": (
+                    lambda v: v["rungs"][0]["cells"].remove(
+                        _find_cell(v, rows, RUNNER.CENSORED_FAMILY, "serial")
+                    ),
+                    "one cell per family",
+                ),
+                "censored result keys": (
+                    lambda v: cell(v)["result"].pop("event_count"),
+                    "schema keys invalid",
+                ),
+                "censored counts do not add up": (
+                    lambda v: cell(v)["result"].update(event_count=1),
+                    "censored facts invalid",
+                ),
+                "censored rate is not the closed form": (
+                    lambda v: cell(v)["result"]["parameters_hex"].update(rate=(0.5).hex()),
+                    "censored facts invalid",
+                ),
+                "censored executors disagree": (
+                    lambda v: cell(v).update(
+                        digests={
+                            "state_sha256": "2" * 64,
+                            "result_sha256": "2" * 64,
+                            "passes_sha256": "2" * 64,
+                        }
+                    ),
+                    "serial and process results differ",
+                ),
+                "censored dataset missing": (
+                    lambda v: v["rungs"][0]["datasets"].pop("a_censored"),
+                    "schema keys invalid",
+                ),
+                "censored and exact layouts identical": (
+                    lambda v: v["rungs"][0]["datasets"].update(
+                        a_censored={
+                            **v["rungs"][0]["datasets"]["a_censored"],
+                            "files": v["rungs"][0]["datasets"]["a"]["files"],
+                        }
+                    ),
+                    "censored and exact layouts hold identical files",
+                ),
+                "generator status missing": (
+                    lambda v: v["generator"].pop("status"),
+                    "generator contract",
+                ),
+                "censored reference beyond tolerance": (
+                    lambda v: _find_reference(v, rows, RUNNER.CENSORED_FAMILY)["parameters"][
+                        "rate"
+                    ].update(engine_hex=(2.0).hex(), relative_difference=1999.0),
+                    "beyond the declared tolerance",
+                ),
+                "censored invariance digest differs": (
+                    lambda v: _find_invariance(v, rows, RUNNER.CENSORED_FAMILY)["layout_b"][
+                        "digests"
+                    ].update(state_sha256="1" * 64),
+                    "differ between layouts",
                 ),
             }
         )
@@ -1371,9 +1466,9 @@ class FrozenContractTests(unittest.TestCase):
             "FAMILIES",
             "ONE_PASS_FAMILIES",
             "MULTI_PASS_FAMILIES",
+            "CENSORED_FAMILY",
             "EXECUTORS",
             "PARAMETER_NAMES",
-            "GENERATOR",
             "METHODOLOGY",
             "SUBSAMPLE_ROWS",
             "GOF_BIN_EXPONENT",
@@ -1384,6 +1479,11 @@ class FrozenContractTests(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 self.assertEqual(getattr(CHECKER, name), getattr(RUNNER, name))
+        # The runner records the censored pattern in its generator; the checker
+        # expects it in schema 2 and without it in schema 1.
+        self.assertEqual(
+            {**CHECKER.GENERATOR, "status": dict(CHECKER.GENERATOR_STATUS)}, RUNNER.GENERATOR
+        )
         self.assertEqual(
             CHECKER.TIMING, {"clock": RUNNER.ELAPSED_CLOCK, "preflight": RUNNER.ELAPSED_PREFLIGHT}
         )
@@ -1391,7 +1491,9 @@ class FrozenContractTests(unittest.TestCase):
         for rows in (1_000, 20_000, 999_999, 1_000_000, 10**8, 10**9):
             with self.subTest(rows=rows):
                 self.assertEqual(CHECKER.layouts(rows), RUNNER.layouts(rows))
-                self.assertEqual(CHECKER.families_at(rows), RUNNER.families_at(rows))
+                self.assertEqual(
+                    CHECKER.families_at(rows, censored=True), RUNNER.families_at(rows)
+                )
 
     def test_the_fixed_sample_and_its_references_are_independent_of_the_checker(self) -> None:
         self.assertEqual(CHECKER.mpmath_sample_sha256(), RUNNER.mpmath_sample_sha256())
@@ -1506,7 +1608,9 @@ class RunnerDataTests(unittest.TestCase):
             RUNNER.ladder("10000,20000", top_rung=True)
 
     def test_the_multi_pass_families_stop_before_the_top_rung(self) -> None:
-        self.assertEqual(RUNNER.families_at(100_000_000), RUNNER.FAMILIES)
+        self.assertEqual(
+            RUNNER.families_at(100_000_000), (*RUNNER.FAMILIES, RUNNER.CENSORED_FAMILY)
+        )
         self.assertEqual(RUNNER.families_at(100_000_001), RUNNER.ONE_PASS_FAMILIES)
         self.assertEqual(RUNNER.families_at(10**9), RUNNER.ONE_PASS_FAMILIES)
 
@@ -1744,6 +1848,103 @@ class RunnerMeasurementTests(unittest.TestCase):
                     )
 
 
+class RunnerCensoredMeasurementTests(unittest.TestCase):
+    """The censored cell: the same draws with the status column beside them."""
+
+    ROWS = 20_000
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._directory = tempfile.TemporaryDirectory()
+        root = Path(cls._directory.name)
+        cls.data = root / "censored"
+        cls.record = RUNNER.write_layout(
+            cls.data, cls.ROWS, RUNNER.layouts(cls.ROWS)["a"], censored=True
+        )
+        cls.root = root
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._directory.cleanup()
+
+    def test_the_censored_layout_writes_the_status_column(self) -> None:
+        import pyarrow.parquet as pq
+
+        root = self.root / "pattern"
+        RUNNER.write_layout(root, self.ROWS, RUNNER.layouts(self.ROWS)["a"], censored=True)
+        files = sorted(root.glob("*.parquet"))
+        self.assertTrue(files)
+        table = pq.read_table(files[0])
+        self.assertEqual(table.column_names, ["value", "status"])
+        statuses = table.column("status").to_numpy()
+        expected = RUNNER._status_block(self.ROWS, 0)
+        np.testing.assert_array_equal(statuses, expected[: table.num_rows])
+
+    def test_the_censored_facts_are_complete_and_consistent(self) -> None:
+        result = RUNNER._fit(self.data, RUNNER.CENSORED_FAMILY, "serial", 1)
+        self.assertTrue(result.fit.converged)
+        facts = RUNNER._result_facts(result, self.ROWS, RUNNER.CENSORED_FAMILY)
+        self.assertEqual(facts["partitions"], self.record["partitions"])
+        record = facts["result"]
+        self.assertEqual(
+            set(record),
+            {
+                "observation_count",
+                "parameters_hex",
+                "log_likelihood_hex",
+                "event_count",
+                "censored_count",
+                "total_time_hex",
+            },
+        )
+        self.assertEqual(record["observation_count"], self.ROWS)
+        expected_events = int((RUNNER._status_block(self.ROWS, 0) == 1).sum())
+        self.assertEqual(record["event_count"], expected_events)
+        self.assertEqual(record["censored_count"], self.ROWS - expected_events)
+        rate = float.fromhex(record["parameters_hex"]["rate"])
+        total = float.fromhex(record["total_time_hex"])
+        self.assertTrue(math.isclose(rate, record["event_count"] / total, rel_tol=1e-15))
+        # The total time on test is the sum of the same multiset the exact fit reads.
+        exact = RUNNER._fit(self.data, "exponential", "serial", 1)
+        exact_facts = RUNNER._result_facts(exact, self.ROWS, "exponential")
+        exact_rate = float.fromhex(exact_facts["result"]["parameters_hex"]["rate"])
+        self.assertTrue(math.isclose(total, self.ROWS / exact_rate, rel_tol=1e-12))
+
+    def test_the_censored_cell_measures(self) -> None:
+        cell, result = RUNNER._cell(self.data, self.ROWS, RUNNER.CENSORED_FAMILY, "serial", 1)
+        self.assertEqual(cell["family"], RUNNER.CENSORED_FAMILY)
+        self.assertEqual(cell["group"], "one_pass")
+        self.assertEqual(cell["rows"], self.ROWS)
+        self.assertEqual(cell["partitions"], self.record["partitions"])
+        self.assertGreater(cell["elapsed_seconds"], 0)
+        self.assertFalse(CHECKER._contains_path(cell))
+        self.assertTrue(result.fit.converged)
+
+    def test_the_resumed_censored_run_matches_the_whole_one(self) -> None:
+        record = RUNNER._resumed(
+            self.data, self.ROWS, RUNNER.CENSORED_FAMILY, 1, self.record["partitions"]
+        )
+        whole = RUNNER._fit(self.data, RUNNER.CENSORED_FAMILY, "serial", 1)
+        facts = RUNNER._result_facts(whole, self.ROWS, RUNNER.CENSORED_FAMILY)
+        self.assertEqual(record["digests"], facts["digests"])
+        self.assertEqual(record["passes_after_resume"], 1)
+        self.assertEqual(record["replayed_passes"], 0)
+        self.assertEqual(list(self.root.glob("*.db")), [])
+
+    def test_the_censored_reference_agrees_with_the_in_memory_fit(self) -> None:
+        records = RUNNER._subsample_references(self.ROWS, self.root, (RUNNER.CENSORED_FAMILY,))
+        self.assertEqual([item["family"] for item in records], [RUNNER.CENSORED_FAMILY])
+        item = records[0]
+        self.assertEqual(item["subsample_rows"], self.ROWS)
+        tolerance = CHECKER.IN_MEMORY_PARAMETER_TOLERANCE[RUNNER.CENSORED_FAMILY]
+        for difference in item["parameters"].values():
+            self.assertLessEqual(difference["relative_difference"], tolerance)
+        self.assertLessEqual(
+            item["log_likelihood"]["relative_difference"], CHECKER.IN_MEMORY_LIKELIHOOD_TOLERANCE
+        )
+        self.assertFalse((self.root / "subsample").exists())
+
+
 class RunnerMainTests(unittest.TestCase):
     """The orchestration of ``main`` with the measured parts replaced."""
 
@@ -1817,14 +2018,16 @@ class RunnerMainTests(unittest.TestCase):
     def test_the_artifact_declares_its_methodology_and_candidate(self) -> None:
         artifact = self._run("--rows", "10000")
         run = artifact["run"]
-        self.assertEqual(artifact["schema_version"], "1")
+        self.assertEqual(artifact["schema_version"], "2")
         self.assertEqual(run["measurement_workers"], 1)
         self.assertEqual(run["candidate_git_sha"], "a" * 40)
         self.assertEqual(run["git_sha"], "a" * 40)
         self.assertIs(run["git_dirty"], False)
         self.assertEqual(run["methodology"], CHECKER.METHODOLOGY)
         self.assertEqual(run["timing"], CHECKER.TIMING)
-        self.assertEqual(artifact["generator"], CHECKER.GENERATOR)
+        self.assertEqual(
+            artifact["generator"], {**CHECKER.GENERATOR, "status": dict(CHECKER.GENERATOR_STATUS)}
+        )
         self.assertEqual(
             run["limits"],
             {"max_rows_per_batch": 262_144, "pass_budget": 8, "inference_pass_budget": 6},
@@ -1984,7 +2187,18 @@ class RealRunTests(unittest.TestCase):
             self.assertEqual(artifact["run"]["measurement_workers"], 1)
             self.assertEqual(artifact["run"]["ladder"], {"rows": [20_000], "top_rung": False})
             self.assertEqual(len(artifact["rungs"]), 1)
-            self.assertEqual(len(artifact["rungs"][0]["cells"]), 12)
+            self.assertEqual(len(artifact["rungs"][0]["cells"]), 14)
+            self.assertIn(
+                RUNNER.CENSORED_FAMILY,
+                {cell["family"] for cell in artifact["rungs"][0]["cells"]},
+            )
+            self.assertEqual(
+                set(artifact["rungs"][0]["datasets"]), {"a", "b", "a_censored", "b_censored"}
+            )
+            self.assertIn(
+                RUNNER.CENSORED_FAMILY,
+                {item["family"] for item in artifact["rungs"][0]["references"]},
+            )
             checked = subprocess.run(
                 [
                     sys.executable,

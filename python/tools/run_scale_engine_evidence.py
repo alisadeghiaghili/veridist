@@ -1,15 +1,19 @@
 """Generate retained evidence for the internal ``veridist.scale`` engine.
 
-The artifact (schema 1) records, for a ladder of row counts, how the engine behaves on
+The artifact (schema 2) records, for a ladder of row counts, how the engine behaves on
 deterministic Parquet data: elapsed time, peak memory, pass counts, partitions and executors for
-the one-pass families (exponential, normal, gamma, lognormal) and the multi-pass families
-(weibull_min, gumbel_right), proofs that the state and the result do not depend on the layout of
-the data, the executor or an interruption, agreement with independent references, a large-n
-goodness-of-fit enclosure and a profile-likelihood interval.
+the one-pass families (exponential, normal, gamma, lognormal), the right-censored exponential
+family and the multi-pass families (weibull_min, gumbel_right), proofs that the state and the
+result do not depend on the layout of the data, the executor or an interruption, agreement with
+independent references, a large-n goodness-of-fit enclosure and a profile-likelihood interval.
 
 Data. One data set per rung: ``rows`` draws of an exponential distribution (scale 1000) built
 from the raw output of a seeded ``PCG64`` generator, written to Parquet (one float64 column,
-snappy, no dictionary). The exponential fit is therefore well specified and so is the Weibull fit
+snappy, no dictionary). The censored layouts of a rung carry the same draws with a status column
+beside them: within every block, the positions 2, 5, 8, ... hold the status 0 (independent right
+censoring) and every other position the status 1 (an exact event), so the ``(time, status)``
+multiset is a function of the block alone and every layout holds the same pairs. The exponential
+fit is therefore well specified and so is the Weibull fit
 (shape 1); the other families are fitted to the same positive data as a computation, not as a
 claim about the data. The draws are produced in blocks of 2**20 rows, each block from its own
 seed sequence, so the rows do not depend on how they are grouped into files. Layout A
@@ -19,7 +23,8 @@ the rows of each block in reverse. Both layouts hold the same rows. Only one lay
 a time, and the data live in a private temporary directory that is removed after the run; the
 artifact records byte counts and SHA-256 digests of the files, never paths.
 
-Ladder. Every rung measures the one-pass families. The multi-pass families (six passes of exact
+Ladder. Every rung measures the one-pass families and the censored exponential family. The
+multi-pass families (six passes of exact
 sums per fit, about thirty times the cost of a one-pass fit) are measured at the rungs up to
 ``MULTI_PASS_MAX_ROWS``: a fit of ``weibull_min`` and ``gumbel_right`` at 1e9 rows, repeated for
 timing, memory, the second layout and the resumed run, does not fit the time limit of a hosted
@@ -62,7 +67,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from veridist.domain.lifetimes import ExactLifetime
+from veridist.domain.lifetimes import ExactLifetime, RightCensoredLifetime
 from veridist.domain.values import ExactValue
 from veridist.families.exponential import fit_exponential
 from veridist.families.gamma import fit_gamma
@@ -86,7 +91,7 @@ try:  # direct script execution puts tools/ on sys.path
 except ImportError:  # imported as ``tools.<module>``
     from tools.process_memory import peak_rss_bytes
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 MEASUREMENT_WORKERS = 1
 
 # Windows virtualized clocks can disagree after a worker migrates between timing domains.
@@ -116,9 +121,12 @@ MULTI_PASS_MAX_ROWS = 100_000_000
 ONE_PASS_FAMILIES = ("exponential", "normal", "gamma", "lognormal")
 MULTI_PASS_FAMILIES = ("weibull_min", "gumbel_right")
 FAMILIES = ONE_PASS_FAMILIES + MULTI_PASS_FAMILIES
+CENSORED_FAMILY = "exponential_censored"
+"""The right-censored exponential cell: the same draws with a status column."""
 EXECUTORS = ("serial", "processes")
 PARAMETER_NAMES = {
     "exponential": ("rate",),
+    "exponential_censored": ("rate",),
     "normal": ("mu", "sigma"),
     "gamma": ("shape", "scale"),
     "lognormal": ("mu_log", "sigma_log"),
@@ -131,6 +139,13 @@ SEED = 0x5CA1E5EED
 DISTRIBUTION_SCALE = 1000.0
 BLOCK_ROWS = 1 << 20
 COLUMN = "value"
+STATUS_COLUMN = "status"
+STATUS_EVERY = 3
+"""The censored pattern: within every block, the positions ``i % STATUS_EVERY ==
+STATUS_EVERY - 1`` (2, 5, 8, ...) hold the status 0 (independent right censoring);
+every other position holds 1 (an exact event). The pattern is a function of the
+position within the block, so every layout of the rung carries the same
+``(time, status)`` multiset and the pairs travel with the rows."""
 ROW_GROUP_CAP = 1 << 20
 LAYOUT_A_GROUPS_PER_FILE = 16
 LAYOUT_B_GROUPS_PER_FILE = 5
@@ -143,6 +158,7 @@ GENERATOR = {
     "seed": SEED,
     "block_rows": BLOCK_ROWS,
     "column": COLUMN,
+    "status": {"column": STATUS_COLUMN, "every": STATUS_EVERY},
     "compression": "snappy",
     "temporary_root": "redacted",
 }
@@ -271,9 +287,16 @@ def layouts(rows: int) -> dict[str, dict[str, Any]]:
 
 
 def families_at(rows: int) -> tuple[str, ...]:
-    """The families measured at a rung."""
+    """The families measured at a rung.
 
-    return FAMILIES if rows <= MULTI_PASS_MAX_ROWS else ONE_PASS_FAMILIES
+    The censored exponential cell joins the one-pass families at every rung up to
+    ``MULTI_PASS_MAX_ROWS`` (the standard ladder); the top rung keeps the exact
+    families only.
+    """
+
+    if rows <= MULTI_PASS_MAX_ROWS:
+        return (*FAMILIES, CENSORED_FAMILY)
+    return ONE_PASS_FAMILIES
 
 
 def _block(rows: int, index: int) -> Any:
@@ -288,31 +311,59 @@ def _block(rows: int, index: int) -> Any:
     return -DISTRIBUTION_SCALE * np.log1p(-uniform)
 
 
-def _stream(rows: int, order: str) -> Any:
-    """The rows of the rung as arrays, in the order of the layout (the same multiset)."""
+def _status_block(rows: int, index: int) -> Any:
+    """The statuses of block ``index``: 0 at the censored positions, 1 at the exact ones."""
+
+    import numpy as np
+
+    count = min(BLOCK_ROWS, rows - index * BLOCK_ROWS)
+    positions = np.arange(count)
+    status = np.ones(count, dtype=np.int64)
+    status[positions % STATUS_EVERY == STATUS_EVERY - 1] = 0
+    return status
+
+
+def _stream(rows: int, order: str, *, censored: bool = False) -> Any:
+    """The rows of the rung as arrays, in the order of the layout (the same multiset).
+
+    Every chunk is a ``(values, statuses)`` pair; ``statuses`` is ``None`` for an
+    exact stream. Layout B reverses the blocks and the rows of each block, pairs
+    included, so the ``(time, status)`` multiset never changes with the layout.
+    """
 
     blocks = -(-rows // BLOCK_ROWS)
     indices = range(blocks) if order == "ascending" else range(blocks - 1, -1, -1)
     for index in indices:
         values = _block(rows, index)[: min(BLOCK_ROWS, rows - index * BLOCK_ROWS)]
-        yield values if order == "ascending" else values[::-1]
+        if order == "reversed":
+            values = values[::-1]
+        if not censored:
+            yield values, None
+            continue
+        statuses = _status_block(rows, index)
+        if order == "reversed":
+            statuses = statuses[::-1]
+        yield values, statuses
 
 
 def _free_bytes(directory: Path) -> int:
     return shutil.disk_usage(directory).free
 
 
-def _require_disk(directory: Path, rows: int) -> None:
-    needed = rows * 8 + DISK_MARGIN_BYTES
+def _require_disk(directory: Path, rows: int, *, columns: int = 1) -> None:
+    needed = rows * 8 * columns + DISK_MARGIN_BYTES
     if _free_bytes(directory) < needed:
         raise RuntimeError("not enough free disk space for the data of this rung")
 
 
-def write_layout(directory: Path, rows: int, layout: dict[str, Any]) -> dict[str, Any]:
+def write_layout(
+    directory: Path, rows: int, layout: dict[str, Any], *, censored: bool = False
+) -> dict[str, Any]:
     """Write one layout of the rung's data and return its record (no path).
 
     The record holds the layout parameters, the number of partitions and, for every file in
-    canonical order, its byte count and SHA-256.
+    canonical order, its byte count and SHA-256. A censored layout carries the status
+    column beside the values; its file digests cover both columns.
     """
 
     import numpy as np
@@ -322,38 +373,65 @@ def write_layout(directory: Path, rows: int, layout: dict[str, Any]) -> dict[str
     group = int(layout["row_group_rows"])
     per_file = int(layout["groups_per_file"])
     directory.mkdir(parents=True, exist_ok=False)
-    schema = pa.schema([(COLUMN, pa.float64())])
-    pending: list[Any] = []
+    if censored:
+        schema = pa.schema([(COLUMN, pa.float64()), (STATUS_COLUMN, pa.int64())])
+    else:
+        schema = pa.schema([(COLUMN, pa.float64())])
+    pending: list[tuple[Any, Any]] = []
     held = 0
     groups_in_file = 0
     files: list[Path] = []
     writer: Any = None
 
-    def flush(values: Any) -> None:
+    def flush(values: Any, statuses: Any) -> None:
         nonlocal writer, groups_in_file
         if writer is None:
             path = directory / f"part-{len(files):05d}.parquet"
             files.append(path)
             writer = pq.ParquetWriter(path, schema, compression="snappy", use_dictionary=False)
             groups_in_file = 0
-        writer.write_table(pa.table({COLUMN: values}, schema=schema), row_group_size=len(values))
+        columns = {COLUMN: values}
+        if censored:
+            assert statuses is not None
+            columns[STATUS_COLUMN] = statuses
+        writer.write_table(pa.table(columns, schema=schema), row_group_size=len(values))
         groups_in_file += 1
         if groups_in_file == per_file:
             writer.close()
             writer = None
 
     try:
-        for values in _stream(rows, str(layout["order"])):
-            pending.append(values)
+        for values, statuses in _stream(rows, str(layout["order"]), censored=censored):
+            pending.append((values, statuses))
             held += len(values)
             while held >= group:
-                merged = np.concatenate(pending) if len(pending) > 1 else pending[0]
-                flush(merged[:group])
-                rest = merged[group:]
-                pending = [rest] if len(rest) else []
-                held = len(rest)
+                if len(pending) > 1:
+                    merged_values = np.concatenate([item[0] for item in pending])
+                    merged_statuses = (
+                        np.concatenate([item[1] for item in pending]) if censored else None
+                    )
+                else:
+                    merged_values, merged_statuses = pending[0]
+                flush(merged_values[:group], merged_statuses[:group] if censored else None)
+                rest_values = merged_values[group:]
+                if len(rest_values):
+                    rest_statuses = (
+                        merged_statuses[group:]
+                        if censored and merged_statuses is not None
+                        else None
+                    )
+                    pending = [(rest_values, rest_statuses)]
+                else:
+                    pending = []
+                held = len(rest_values)
         if held:
-            flush(np.concatenate(pending) if len(pending) > 1 else pending[0])
+            if censored:
+                flush(
+                    np.concatenate([item[0] for item in pending]),
+                    np.concatenate([item[1] for item in pending]),
+                )
+            else:
+                flush(np.concatenate([item[0] for item in pending]), None)
     finally:
         if writer is not None:
             writer.close()
@@ -395,12 +473,27 @@ def _result_facts(
     parameters = {name: float(value).hex() for name, value in outcome.parameters.items()}
     if tuple(parameters) != PARAMETER_NAMES[family]:
         raise RuntimeError(f"{family} parameters are not the declared ones")
-    result_body = {
+    censored = family == CENSORED_FAMILY
+    result_body: dict[str, Any] = {
         "family": family,
         "observation_count": outcome.observation_count,
         "parameters_hex": parameters,
         "log_likelihood_hex": float(outcome.log_likelihood).hex(),
     }
+    result_record: dict[str, Any] = {
+        "observation_count": outcome.observation_count,
+        "parameters_hex": parameters,
+        "log_likelihood_hex": result_body["log_likelihood_hex"],
+    }
+    if censored:
+        # The censored facts belong to the digested body: the state digest alone does
+        # not pin how many of the rows were events.
+        result_body["event_count"] = outcome.event_count
+        result_body["censored_count"] = outcome.censored_count
+        result_body["total_time_hex"] = float(outcome.total_time).hex()
+        result_record["event_count"] = outcome.event_count
+        result_record["censored_count"] = outcome.censored_count
+        result_record["total_time_hex"] = float(outcome.total_time).hex()
     execution = scale.execution
     if execution is None:
         raise RuntimeError("fit carries no execution record")
@@ -448,11 +541,7 @@ def _result_facts(
             "result_sha256": _canonical_digest(result_body),
             "passes_sha256": _canonical_digest(records),
         },
-        "result": {
-            "observation_count": outcome.observation_count,
-            "parameters_hex": parameters,
-            "log_likelihood_hex": result_body["log_likelihood_hex"],
-        },
+        "result": result_record,
     }
 
 
@@ -461,6 +550,9 @@ def _executor(kind: str, workers: int) -> Any:
 
 
 def _fit(directory: Path, family: str, kind: str, workers: int, **options: Any) -> ScaleFitResult:
+    if family == CENSORED_FAMILY:
+        source = ParquetSource(directory, COLUMN, status_column=STATUS_COLUMN)
+        return fit(source, "exponential", executor=_executor(kind, workers), **options)
     source = ParquetSource(directory, COLUMN)
     return fit(source, family, executor=_executor(kind, workers), **options)
 
@@ -532,7 +624,9 @@ def _cell(
     cell = {
         "rows": rows,
         "family": family,
-        "group": "one_pass" if family in ONE_PASS_FAMILIES else "multi_pass",
+        "group": (
+            "one_pass" if family in (*ONE_PASS_FAMILIES, CENSORED_FAMILY) else "multi_pass"
+        ),
         **facts,
         "elapsed_seconds": elapsed,
         "throughput_rows_per_second": rows / elapsed,
@@ -604,10 +698,22 @@ def _resumed(
 # ---------------------------------------------------------------------- the references
 
 
-def _in_memory(family: str, values: Any) -> Any:
-    """The in-memory fit of ``family`` to ``values`` (the independent reference)."""
+def _in_memory(family: str, values: Any, statuses: Any = None) -> Any:
+    """The in-memory fit of ``family`` to ``values`` (the independent reference).
+
+    The censored family fits the ``(time, status)`` pairs of the subsample: an
+    exact event where the status is 1, an independent right censoring where it
+    is 0.
+    """
 
     items = [float(value) for value in values]
+    if family == CENSORED_FAMILY:
+        assert statuses is not None
+        observations = [
+            ExactLifetime(item) if status else RightCensoredLifetime(item)
+            for item, status in zip(items, statuses, strict=True)
+        ]
+        return fit_exponential(observations)
     if family == "normal":
         return fit_normal([ExactValue(item) for item in items])
     if family == "gumbel_right":
@@ -633,28 +739,41 @@ def _difference(engine: float, reference: float) -> dict[str, Any]:
 def _subsample_references(
     rows: int, workdir: Path, families: tuple[str, ...]
 ) -> list[dict[str, Any]]:
-    """The scale fit of a subsample of the rung against the in-memory fit of the same rows."""
+    """The scale fit of a subsample of the rung against the in-memory fit of the same rows.
+
+    The censored family reads the same subsample with its status column; the
+    reference digest covers the values and the statuses alike.
+    """
 
     import numpy as np
     import pyarrow as pa
     import pyarrow.parquet as pq
 
+    censored = CENSORED_FAMILY in families
     size = min(rows, SUBSAMPLE_ROWS)
     values = _block(rows, 0)[:size]
+    statuses = _status_block(rows, 0)[:size]
     directory = workdir / "subsample"
     directory.mkdir()
-    table = pa.table({COLUMN: values}, schema=pa.schema([(COLUMN, pa.float64())]))
+    if censored:
+        schema = pa.schema([(COLUMN, pa.float64()), (STATUS_COLUMN, pa.int64())])
+        table = pa.table({COLUMN: values, STATUS_COLUMN: statuses}, schema=schema)
+    else:
+        table = pa.table({COLUMN: values}, schema=pa.schema([(COLUMN, pa.float64())]))
     pq.write_table(
         table, directory / "part-00000.parquet", row_group_size=-(-size // 3), use_dictionary=False
     )
-    digest = hashlib.sha256(np.ascontiguousarray(values, dtype="<f8").tobytes()).hexdigest()
+    body = np.ascontiguousarray(values, dtype="<f8").tobytes()
+    if censored:
+        body += np.ascontiguousarray(statuses, dtype="<i8").tobytes()
+    digest = hashlib.sha256(body).hexdigest()
     records = []
     try:
         for family in families:
             engine = _fit(directory, family, "serial", 1)
             if not isinstance(engine.fit, FitSuccess):
                 raise RuntimeError(f"{family} subsample fit did not succeed")
-            reference = _in_memory(family, values)
+            reference = _in_memory(family, values, statuses if censored else None)
             if not isinstance(reference, FitSuccess):
                 raise RuntimeError(f"{family} in-memory reference fit did not succeed")
             records.append(
@@ -947,20 +1066,29 @@ def _rung(
     gof: bool,
     profile: bool,
 ) -> dict[str, Any]:
-    """Measure one rung; at most one layout is on disk at a time."""
+    """Measure one rung; at most one layout is on disk at a time.
+
+    The censored family is measured on its own layouts (the same geometry with a
+    status column), after the exact layouts, and joins the references, the
+    invariance proofs and the cell list of the rung.
+    """
 
     geometry = layouts(rows)
     families = families_at(rows)
-    _require_disk(root, rows)
-    directory = root / f"rung-{rows}-a"
-    dataset_a = write_layout(directory, rows, geometry["a"])
-    _log(f"rung {rows}: layout A written, {dataset_a['partitions']} partitions")
+    censored = CENSORED_FAMILY in families
+    exact_families = tuple(item for item in families if item != CENSORED_FAMILY)
     cells: list[dict[str, Any]] = []
     resumed: dict[str, dict[str, Any]] = {}
     inference: dict[str, Any] = {}
     fits: dict[str, ScaleFitResult] = {}
+    layout_b: dict[str, dict[str, Any]] = {}
+
+    _require_disk(root, rows)
+    directory = root / f"rung-{rows}-a"
+    dataset_a = write_layout(directory, rows, geometry["a"])
+    _log(f"rung {rows}: layout A written, {dataset_a['partitions']} partitions")
     try:
-        for family in families:
+        for family in exact_families:
             for kind in EXECUTORS:
                 cell, result = _cell(directory, rows, family, kind, workers)
                 cells.append(cell)
@@ -979,13 +1107,37 @@ def _rung(
             _log(f"rung {rows}: profile interval, {inference['profile']['elapsed_seconds']:.1f}s")
     finally:
         shutil.rmtree(directory)
-    directory_b = root / f"rung-{rows}-b"
+
+    dataset_a_censored: dict[str, Any] | None = None
+    if censored:
+        _require_disk(root, rows, columns=2)
+        directory_c = root / f"rung-{rows}-a-censored"
+        dataset_a_censored = write_layout(directory_c, rows, geometry["a"], censored=True)
+        _log(
+            f"rung {rows}: layout A censored written, "
+            f"{dataset_a_censored['partitions']} partitions"
+        )
+        try:
+            for kind in EXECUTORS:
+                cell, _ = _cell(directory_c, rows, CENSORED_FAMILY, kind, workers)
+                cells.append(cell)
+                _log(
+                    f"rung {rows}: {CENSORED_FAMILY} {kind} cell, "
+                    f"{cell['elapsed_seconds']:.1f}s timed"
+                )
+            resumed[CENSORED_FAMILY] = _resumed(
+                directory_c, rows, CENSORED_FAMILY, workers, dataset_a_censored["partitions"]
+            )
+            _log(f"rung {rows}: {CENSORED_FAMILY} interrupted and resumed")
+        finally:
+            shutil.rmtree(directory_c)
+
     _require_disk(root, rows)
+    directory_b = root / f"rung-{rows}-b"
     dataset_b = write_layout(directory_b, rows, geometry["b"])
     _log(f"rung {rows}: layout B written, {dataset_b['partitions']} partitions")
-    layout_b: dict[str, dict[str, Any]] = {}
     try:
-        for family in families:
+        for family in exact_families:
             gc.collect()
             result = _fit(directory_b, family, "processes", workers)
             facts = _result_facts(result, rows, family)
@@ -997,10 +1149,38 @@ def _rung(
             _log(f"rung {rows}: {family} on layout B")
     finally:
         shutil.rmtree(directory_b)
+
+    dataset_b_censored: dict[str, Any] | None = None
+    if censored:
+        _require_disk(root, rows, columns=2)
+        directory_bc = root / f"rung-{rows}-b-censored"
+        dataset_b_censored = write_layout(directory_bc, rows, geometry["b"], censored=True)
+        _log(
+            f"rung {rows}: layout B censored written, "
+            f"{dataset_b_censored['partitions']} partitions"
+        )
+        try:
+            gc.collect()
+            result = _fit(directory_bc, CENSORED_FAMILY, "processes", workers)
+            facts = _result_facts(result, rows, CENSORED_FAMILY)
+            layout_b[CENSORED_FAMILY] = {
+                "partitions": facts["partitions"],
+                "requested_workers": facts["executor"]["requested_workers"],
+                "digests": facts["digests"],
+            }
+            _log(f"rung {rows}: {CENSORED_FAMILY} on layout B")
+        finally:
+            shutil.rmtree(directory_bc)
+
     _log(f"rung {rows}: done")
+    datasets: dict[str, Any] = {"a": dataset_a, "b": dataset_b}
+    if censored:
+        assert dataset_a_censored is not None and dataset_b_censored is not None
+        datasets["a_censored"] = dataset_a_censored
+        datasets["b_censored"] = dataset_b_censored
     return {
         "rows": rows,
-        "datasets": {"a": dataset_a, "b": dataset_b},
+        "datasets": datasets,
         "cells": cells,
         "invariance": [
             {"family": family, "layout_b": layout_b[family], "resumed": resumed[family]}

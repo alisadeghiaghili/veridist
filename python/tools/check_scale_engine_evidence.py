@@ -29,7 +29,12 @@ from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
+"""The schema the runner produces today."""
+
+SUPPORTED_SCHEMAS = ("1", "2")
+"""Schema 1 is the retained pre-censored evidence; schema 2 adds the censored family."""
+
 STANDARD_LADDER = (1_000_000, 10_000_000, 100_000_000)
 TOP_RUNG = 1_000_000_000
 SMOKE_MAX_ROWS = 1_000_000
@@ -40,9 +45,12 @@ MULTI_PASS_MAX_ROWS = 100_000_000
 ONE_PASS_FAMILIES = ("exponential", "normal", "gamma", "lognormal")
 MULTI_PASS_FAMILIES = ("weibull_min", "gumbel_right")
 FAMILIES = ONE_PASS_FAMILIES + MULTI_PASS_FAMILIES
+CENSORED_FAMILY = "exponential_censored"
+"""The right-censored exponential cell (schema 2, at the rungs up to MULTI_PASS_MAX_ROWS)."""
 EXECUTORS = ("serial", "processes")
 PARAMETER_NAMES = {
     "exponential": ("rate",),
+    "exponential_censored": ("rate",),
     "normal": ("mu", "sigma"),
     "gamma": ("shape", "scale"),
     "lognormal": ("mu_log", "sigma_log"),
@@ -74,6 +82,8 @@ GENERATOR = {
     "compression": "snappy",
     "temporary_root": "redacted",
 }
+GENERATOR_STATUS = {"column": "status", "every": 3}
+"""The censored pattern a schema-2 generator records beside the draws."""
 ROW_GROUP_CAP = 1 << 20
 LAYOUT_A_GROUPS_PER_FILE = 16
 LAYOUT_B_GROUPS_PER_FILE = 5
@@ -101,6 +111,7 @@ EXPONENTIAL_CDF_ERROR = 2.0**-48  # the engine's evaluation error of the exponen
 # stopping tolerance of the in-memory search.
 IN_MEMORY_PARAMETER_TOLERANCE = {
     "exponential": 1e-12,
+    "exponential_censored": 1e-12,
     "normal": 1e-12,
     "gamma": 1e-6,
     "lognormal": 1e-12,
@@ -200,6 +211,7 @@ EXECUTOR_KEYS = {"kind", "requested_workers", "effective_workers"}
 PASSES_KEYS = {"data_passes", "minimum", "maximum", "budget", "roles"}
 DIGEST_KEYS = {"state_sha256", "result_sha256", "passes_sha256"}
 RESULT_KEYS = {"observation_count", "parameters_hex", "log_likelihood_hex"}
+CENSORED_RESULT_KEYS = RESULT_KEYS | {"event_count", "censored_count", "total_time_hex"}
 MEMORY_KEYS = {"tracemalloc_peak_bytes", "rss_baseline_bytes", "rss_peak_bytes"}
 INVARIANCE_KEYS = {"family", "layout_b", "resumed"}
 LAYOUT_B_KEYS = {"partitions", "requested_workers", "digests"}
@@ -369,10 +381,16 @@ def layouts(rows: int) -> dict[str, dict[str, Any]]:
     }
 
 
-def families_at(rows: int) -> tuple[str, ...]:
-    """The families measured at a rung: the multi-pass ones only up to ``MULTI_PASS_MAX_ROWS``."""
+def families_at(rows: int, *, censored: bool) -> tuple[str, ...]:
+    """The families measured at a rung under a schema.
 
-    return FAMILIES if rows <= MULTI_PASS_MAX_ROWS else ONE_PASS_FAMILIES
+    Schema 2 adds the censored exponential family at every rung up to
+    ``MULTI_PASS_MAX_ROWS``; schema 1 and the top rung keep the exact families.
+    """
+
+    if rows > MULTI_PASS_MAX_ROWS:
+        return ONE_PASS_FAMILIES
+    return (*FAMILIES, CENSORED_FAMILY) if censored else FAMILIES
 
 
 def interruption_point(family: str, partitions: int) -> int:
@@ -505,7 +523,13 @@ def _check_ladder(
 
 
 def _check_dataset(
-    dataset: object, rows: int, name: str, expected: dict[str, Any], errors: list[str]
+    dataset: object,
+    rows: int,
+    name: str,
+    expected: dict[str, Any],
+    errors: list[str],
+    *,
+    censored: bool = False,
 ) -> int | None:
     label = f"rung {rows} dataset {name}"
     if not _exact_keys(dataset, DATASET_KEYS, label, errors):
@@ -532,7 +556,10 @@ def _check_dataset(
             errors.append(f"{label} file {index} bytes or SHA-256 invalid")
             continue
         total += item["bytes"]
-    if total < rows * 4 or total > rows * 12 + 65_536 * wanted:
+    # A censored file holds the status column beside the values; its upper bound is
+    # one column wider.
+    ceiling = rows * (16 if censored else 12) + 65_536 * wanted
+    if total < rows * 4 or total > ceiling:
         errors.append(f"{label} byte count is implausible for the rows")
     return partitions
 
@@ -639,7 +666,8 @@ def _check_executor(
 def _check_result(
     result: object, family: str, rows: int, label: str, errors: list[str]
 ) -> dict[str, Any] | None:
-    if not _exact_keys(result, RESULT_KEYS, f"{label} result", errors):
+    keys = CENSORED_RESULT_KEYS if family == CENSORED_FAMILY else RESULT_KEYS
+    if not _exact_keys(result, keys, f"{label} result", errors):
         return None
     assert isinstance(result, dict)
     parameters = result["parameters_hex"]
@@ -656,22 +684,48 @@ def _check_result(
         if parsed is None or (name in POSITIVE_PARAMETERS and parsed <= 0.0):
             errors.append(f"{label} parameter {name} invalid")
             return None
+    if family == CENSORED_FAMILY:
+        events = result["event_count"]
+        censored_count = result["censored_count"]
+        total_time = _hex_float(result["total_time_hex"])
+        rate = _hex_float(parameters["rate"])
+        if (
+            not _integer(events)
+            or not _integer(censored_count)
+            or total_time is None
+            or events + censored_count != rows
+            or events < 1
+            or total_time <= 0.0
+            or rate is None
+            or not math.isclose(rate, events / total_time, rel_tol=1e-15, abs_tol=0.0)
+        ):
+            errors.append(f"{label} censored facts invalid")
+            return None
     return result
 
 
 def _result_digest(result: dict[str, Any], family: str) -> str:
-    return _canonical_digest(
-        {
-            "family": family,
-            "observation_count": result["observation_count"],
-            "parameters_hex": result["parameters_hex"],
-            "log_likelihood_hex": result["log_likelihood_hex"],
-        }
-    )
+    body: dict[str, Any] = {
+        "family": family,
+        "observation_count": result["observation_count"],
+        "parameters_hex": result["parameters_hex"],
+        "log_likelihood_hex": result["log_likelihood_hex"],
+    }
+    if family == CENSORED_FAMILY:
+        body["event_count"] = result["event_count"]
+        body["censored_count"] = result["censored_count"]
+        body["total_time_hex"] = result["total_time_hex"]
+    return _canonical_digest(body)
 
 
 def _check_cell(
-    cell: object, rows: int, partitions: int | None, run: dict[str, Any], errors: list[str]
+    cell: object,
+    rows: int,
+    partitions: int | None,
+    run: dict[str, Any],
+    errors: list[str],
+    *,
+    censored: bool,
 ) -> tuple[str, str] | None:
     if not _exact_keys(cell, CELL_KEYS, f"rung {rows} cell", errors):
         return None
@@ -679,7 +733,7 @@ def _check_cell(
     family = cell["family"]
     executor = cell["executor"]
     kind = executor.get("kind") if isinstance(executor, dict) else None
-    if family not in FAMILIES or kind not in EXECUTORS:
+    if family not in families_at(rows, censored=censored) or kind not in EXECUTORS:
         errors.append(f"rung {rows} cell family or executor unknown")
         return None
     label = f"rung {rows} {family} {kind}"
@@ -727,16 +781,22 @@ def _check_cell(
 
 
 def _check_cells(
-    rung: dict[str, Any], rows: int, partitions: int | None, run: dict[str, Any], errors: list[str]
+    rung: dict[str, Any],
+    rows: int,
+    partitions: int | None,
+    run: dict[str, Any],
+    errors: list[str],
+    *,
+    censored: bool,
 ) -> dict[tuple[str, str], dict[str, Any]]:
     cells = rung["cells"]
-    families = families_at(rows)
+    families = families_at(rows, censored=censored)
     found: dict[tuple[str, str], dict[str, Any]] = {}
     if not isinstance(cells, list) or len(cells) != len(families) * len(EXECUTORS):
         errors.append(f"rung {rows} must hold one cell per family and executor")
         return found
     for cell in cells:
-        key = _check_cell(cell, rows, partitions, run, errors)
+        key = _check_cell(cell, rows, partitions, run, errors, censored=censored)
         if key is None:
             continue
         if key in found:
@@ -765,9 +825,11 @@ def _check_invariance(
     cells: dict[tuple[str, str], dict[str, Any]],
     run: dict[str, Any],
     errors: list[str],
+    *,
+    censored: bool,
 ) -> None:
     entries = rung["invariance"]
-    families = families_at(rows)
+    families = families_at(rows, censored=censored)
     if not isinstance(entries, list) or len(entries) != len(families):
         errors.append(f"rung {rows} invariance must hold one entry per family")
         return
@@ -835,9 +897,11 @@ def _check_difference(item: object, label: str, tolerance: float, errors: list[s
         errors.append(f"{label} differs from its reference beyond the declared tolerance")
 
 
-def _check_references(rung: dict[str, Any], rows: int, errors: list[str]) -> None:
+def _check_references(
+    rung: dict[str, Any], rows: int, errors: list[str], *, censored: bool
+) -> None:
     entries = rung["references"]
-    families = families_at(rows)
+    families = families_at(rows, censored=censored)
     if not isinstance(entries, list) or len(entries) != len(families):
         errors.append(f"rung {rows} references must hold one entry per family")
         return
@@ -1114,14 +1178,19 @@ def _validate(
     if not _exact_keys(value, ARTIFACT_KEYS, "artifact", errors):
         return errors
     assert isinstance(value, dict)
-    if value["schema_version"] != SCHEMA_VERSION:
-        errors.append("current evidence requires schema version 1")
+    if value["schema_version"] not in SUPPORTED_SCHEMAS:
+        errors.append("current evidence requires schema version 1 or 2")
+        return errors
+    censored = value["schema_version"] == "2"
     if not isinstance(value["artifact_sha256"], str) or value["artifact_sha256"] != _digest(value):
         errors.append("artifact digest mismatch")
     if _contains_path(value):
         errors.append("path leaked into evidence artifact")
     run = _check_run(value["run"], expected_git_sha, repo_root, errors)
-    if value["generator"] != GENERATOR:
+    expected_generator = dict(GENERATOR)
+    if censored:
+        expected_generator["status"] = dict(GENERATOR_STATUS)
+    if value["generator"] != expected_generator:
         errors.append("generator contract is invalid")
     if run is None:
         return errors
@@ -1142,17 +1211,33 @@ def _validate(
             continue
         geometry = layouts(count)
         datasets = rung["datasets"]
-        parts: dict[str, int | None] = {"a": None, "b": None}
-        if _exact_keys(datasets, {"a", "b"}, f"rung {count} datasets", errors):
-            for name in ("a", "b"):
-                parts[name] = _check_dataset(datasets[name], count, name, geometry[name], errors)
+        rung_censored = censored and count <= MULTI_PASS_MAX_ROWS
+        dataset_names = ("a", "b", "a_censored", "b_censored") if rung_censored else ("a", "b")
+        parts: dict[str, int | None] = {name: None for name in dataset_names}
+        if _exact_keys(datasets, set(dataset_names), f"rung {count} datasets", errors):
+            for name in dataset_names:
+                parts[name] = _check_dataset(
+                    datasets[name],
+                    count,
+                    name,
+                    geometry[name[:1]],
+                    errors,
+                    censored=name.endswith("_censored"),
+                )
             if datasets["a"].get("files") == datasets["b"].get("files"):
                 errors.append(f"rung {count} layouts hold identical files")
-        cells = _check_cells(rung, count, parts["a"], run, errors)
+            if rung_censored:
+                if datasets["a_censored"].get("files") == datasets["b_censored"].get("files"):
+                    errors.append(f"rung {count} censored layouts hold identical files")
+                if datasets["a_censored"].get("files") == datasets["a"].get("files"):
+                    errors.append(f"rung {count} censored and exact layouts hold identical files")
+        cells = _check_cells(rung, count, parts["a"], run, errors, censored=censored)
         by_rows[count] = cells
         partitions_by_rows[count] = parts["a"]
-        _check_invariance(rung, count, (parts["a"], parts["b"]), cells, run, errors)
-        _check_references(rung, count, errors)
+        _check_invariance(
+            rung, count, (parts["a"], parts["b"]), cells, run, errors, censored=censored
+        )
+        _check_references(rung, count, errors, censored=censored)
     _check_mpmath(value["mpmath_reference"], errors)
     inference = value["inference"]
     if _exact_keys(inference, INFERENCE_KEYS, "inference", errors):
