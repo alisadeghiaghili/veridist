@@ -1,4 +1,11 @@
-"""Deterministically enforce Veridist's v1 coverage contract from coverage JSON."""
+"""Deterministically enforce Veridist's v1 coverage contract from coverage JSON.
+
+With ``--write-denominators`` the manifest's ``expected_denominators`` are
+first repaired in place from the same evidence — stale statement/branch counts
+of production files are replaced by the values the coverage JSON reports, with
+an exact-fragment and self-check before anything is written. The enforcement
+thresholds and every rejection rule are unchanged by the flag.
+"""
 
 from __future__ import annotations
 
@@ -55,6 +62,14 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--coverage-json", type=Path, required=True)
+    parser.add_argument(
+        "--write-denominators",
+        action="store_true",
+        help=(
+            "update the manifest expected_denominators from the coverage JSON before "
+            "validating; the enforcement thresholds are never relaxed"
+        ),
+    )
     return parser.parse_args()
 
 
@@ -425,10 +440,159 @@ def validate(
     return errors
 
 
+def _denominator_fragment(path: str, statements: int, branches: int) -> str:
+    """Return the compact manifest text fragment of one expected_denominators entry."""
+
+    return f'"{path}": {{"statements": {statements}, "branches": {branches}}}'
+
+
+def update_denominators_in_text(
+    manifest_text: str,
+    manifest: dict[str, Any],
+    coverage: dict[str, Any],
+    project_root: Path,
+) -> tuple[str, list[str], list[str]]:
+    """Rewrite stale expected_denominator entries inside the manifest text.
+
+    Returns ``(new_text, change_lines, errors)`` and writes nothing. Coverage
+    paths are normalised against ``project_root`` exactly as :func:`validate`
+    does, so absolute and relative coverage reports both resolve. Only
+    in-place value substitution is performed: every entry whose coverage
+    summary differs from the recorded denominators must appear exactly once
+    in the original text in its compact ``"path": {"statements": n,
+    "branches": m}`` form, and the rewritten text must parse again with no
+    further change. Missing entries, ambiguous fragments and invalid coverage
+    metrics are errors, and the caller must leave the file untouched when any
+    error is reported.
+    """
+
+    errors: list[str] = []
+    expected = manifest.get("expected_denominators")
+    production = manifest.get("production_files")
+    coverage_files = coverage.get("files")
+    if not isinstance(expected, dict) or not isinstance(production, list):
+        return manifest_text, [], [
+            "manifest expected_denominators or production_files is invalid"
+        ]
+    if not isinstance(coverage_files, dict):
+        return manifest_text, [], ["coverage JSON missing files object"]
+    coverage_by_path: dict[str, Any] = {}
+    for raw_path, record in coverage_files.items():
+        normalised = _normalise_path(raw_path, project_root)
+        if normalised is not None:
+            coverage_by_path[normalised] = record
+    new_text = manifest_text
+    changes: list[str] = []
+    for path in production:
+        if not isinstance(path, str):
+            errors.append("manifest production_files contains a non-string path")
+            continue
+        record = coverage_by_path.get(path)
+        summary = record.get("summary") if isinstance(record, dict) else None
+        if not isinstance(summary, dict):
+            errors.append(f"cannot update denominators for {path}: missing coverage summary")
+            continue
+        statements = summary.get("num_statements")
+        branches = summary.get("num_branches")
+        metrics_valid = all(
+            isinstance(value, int) and not isinstance(value, bool) and value >= 0
+            for value in (statements, branches)
+        )
+        if not metrics_valid:
+            errors.append(f"cannot update denominators for {path}: missing metric")
+            continue
+        current = expected.get(path)
+        current_statements = current.get("statements") if isinstance(current, dict) else None
+        current_branches = current.get("branches") if isinstance(current, dict) else None
+        current_valid = (
+            isinstance(current_statements, int)
+            and not isinstance(current_statements, bool)
+            and isinstance(current_branches, int)
+            and not isinstance(current_branches, bool)
+        )
+        if not current_valid:
+            errors.append(f"manifest is missing the expected denominators entry for {path}")
+            continue
+        assert isinstance(statements, int) and isinstance(branches, int)
+        assert isinstance(current_statements, int) and isinstance(current_branches, int)
+        if (current_statements, current_branches) == (statements, branches):
+            continue
+        old_fragment = _denominator_fragment(path, current_statements, current_branches)
+        new_fragment = _denominator_fragment(path, statements, branches)
+        occurrences = new_text.count(old_fragment)
+        if occurrences != 1:
+            errors.append(
+                f"cannot locate the manifest entry for {path} exactly once "
+                f"(found {occurrences})"
+            )
+            continue
+        new_text = new_text.replace(old_fragment, new_fragment)
+        changes.append(
+            f"{path}: statements {current_statements} -> {statements}, "
+            f"branches {current_branches} -> {branches}"
+        )
+    if not errors and changes:
+        try:
+            reloaded = json.loads(new_text)
+        except json.JSONDecodeError:
+            errors.append("rewritten manifest does not parse as JSON")
+        else:
+            _, reloaded_changes, reloaded_errors = update_denominators_in_text(
+                new_text, reloaded, coverage, project_root
+            )
+            if reloaded_errors or reloaded_changes:
+                errors.append("rewritten manifest failed the denominator self-check")
+    return new_text, changes, errors
+
+
+def _write_denominators(
+    manifest_path: Path, coverage_path: Path, project_root: Path
+) -> list[str]:
+    """Repair the manifest denominators in place for --write-denominators."""
+
+    errors: list[str] = []
+    manifest = _load_json(manifest_path, "manifest", errors)
+    coverage = _load_json(coverage_path, "coverage JSON", errors)
+    if errors or not isinstance(manifest, dict):
+        return errors
+    try:
+        manifest_text = manifest_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return [f"cannot read the manifest: {exc}"]
+    new_text, changes, rewrite_errors = update_denominators_in_text(
+        manifest_text,
+        manifest,
+        coverage if isinstance(coverage, dict) else {},
+        project_root,
+    )
+    errors.extend(rewrite_errors)
+    if errors:
+        return errors
+    if not changes:
+        print("denominators already current")
+        return []
+    try:
+        manifest_path.write_text(new_text, encoding="utf-8")
+    except OSError as exc:
+        return [f"cannot write the manifest: {exc}"]
+    for change in changes:
+        print(f"updated denominator: {change}")
+    return []
+
+
 def main() -> int:
     """Run the coverage contract checker as a command-line program."""
 
     args = _parse_args()
+    if args.write_denominators:
+        write_errors = _write_denominators(
+            args.manifest, args.coverage_json, args.project_root.resolve()
+        )
+        if write_errors:
+            print("FAIL: cannot write denominators", file=sys.stderr)
+            for error in write_errors:
+                print(f"- {error}", file=sys.stderr)
+            return 1
     errors = validate(
         args.project_root.resolve(), args.manifest.resolve(), args.coverage_json.resolve()
     )

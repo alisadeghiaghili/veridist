@@ -74,6 +74,12 @@ Veridist release record.
 - The top-level package docstring now names the `veridist.inference` and
   `veridist.scale` submodules and what each provides; inference names are
   imported from `veridist.inference` as before.
+- `tools/check_coverage.py` gains `--write-denominators`: it repairs stale
+  `expected_denominators` entries of the coverage manifest in place from a
+  coverage JSON report. Each changed entry must appear exactly once in its
+  compact form, the rewritten text must parse again and re-running must be
+  idempotent, and the manifest is left untouched on any error. The gate then
+  runs unchanged: every threshold and rejection rule is unaffected by the flag.
 
 ### Fixed
 
