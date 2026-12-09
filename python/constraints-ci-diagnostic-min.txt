@@ -1,7 +1,9 @@
 # Diagnostic constraints for the minimum-data-libraries job. DO NOT MERGE.
-# That job pins duckdb==1.5.0, pyarrow==16.1.0 and polars==1.37.0 explicitly,
-# so only the remaining unbounded drifted dependencies are constrained here
-# (versions current at the last green main CI run, 2026-10-30).
-numpy==2.5.4
+# That job runs on Python 3.11 and pins duckdb==1.5.0, pyarrow==16.1.0 and
+# polars==1.37.0 explicitly, so only the remaining unbounded drifted
+# dependencies are constrained here (versions current at the last green main
+# CI run, 2026-10-30). The numpy constraint is marked for >=3.12 only: on
+# 3.11 the resolver picks 2.4.4, exactly as it did on 2026-10-30.
+numpy==2.5.4; python_version >= "3.12"
 coverage==7.17.0
 PyYAML==6.0.3
