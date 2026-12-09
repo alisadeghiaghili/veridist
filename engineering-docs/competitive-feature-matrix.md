@@ -21,11 +21,22 @@ compressed cells, is the publication/export record.
 ## Current veridist branch boundary
 
 This is a project-status note, not a competitor claim and not a new
-`supported` CSV cell. Release 1.0.0 has the bounded reliability, scalar-family,
-checkpoint, and exponential-inference cells listed in the project capability
-matrix. It does not establish an external-memory, distributed, universal
-best-fit, or broad out-of-core claim. The complete project matrix is
-[capability-guide.md](../docs/capability-guide.md).
+`supported` CSV cell. Release 2.2.1 has the bounded six-family,
+right-censoring, checkpoint, and out-of-core scale-engine cells listed in
+[KNOWN_LIMITS.md](../python/KNOWN_LIMITS.md) and the project capability
+matrix. The scale engine refuses censored input and GoF/adequacy rejects
+censored samples; left/interval censoring and truncation are not implemented.
+It does not establish a universal best-fit claim. The complete project matrix
+is [capability-guide.md](../docs/capability-guide.md).
+
+## Sweep history
+
+Baseline census retrieved 2026-08-20 (all rows). Refreshed 2026-12-09 for
+SurPyval, reliability, distfit, and lifelines against their PyPI-released
+versions (0.32, 0.9.0, 2.0.3, 0.30.3) using each project's own README and
+docs source; competitor rows only. See
+[gap-closure-plan-2026-12.md](gap-closure-plan-2026-12.md) for the gap
+analysis driven by this refresh.
 
 ## Python and Julia
 
@@ -34,12 +45,12 @@ best-fit, or broad out-of-core claim. The complete project matrix is
 | SciPy `stats` current docs (retrieved 2026-08-20) | MLE/MM; continuous censored MLE supported; mixture representation partial | KS/AD/CvM refit Monte-Carlo for finite uncensored data supported | NumPy; external-memory/GPU GoF contract unverified | [source](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.goodness_of_fit.html) |
 | statsmodels stable (2026 census) | duration/survival/regression adjacent, not generic selector P | model-specific inference P | pandas/NumPy oriented P | [P](https://www.statsmodels.org/stable/duration.html) |
 | OpenTURNS 1.27 docs (2026) | factories, MLE/MoM, uni/multivariate distributions V | Lilliefors/KS selection and estimator distribution V | C++ core; external-memory contract U | [V](https://openturns.github.io/openturns/latest/user_manual/_generated/openturns.DistributionFactory.html) |
-| SurPyval latest docs (2026) | MLE/MPP/MSE/MoM/MPS; censoring/truncation; mixtures P/V | confidence bounds/plots P; GoF-refit U | array API; streaming U | [P](https://surpyval.readthedocs.io/) |
-| reliability latest docs (2026) | reliability-family fit and right censoring P | probability plots/CI P; GoF-refit U | in-memory P | [P](https://reliability.readthedocs.io/_/downloads/en/latest/pdf/) |
+| SurPyval 0.32 (2026-12-07) | MLE/MPP/MSE/MOM/MPS with per-estimator censoring/truncation coverage; 18+ continuous offsetable and discrete distributions; MixtureModel with SE/Wald bounds V | covariate regression (Cox/AFT/frailty/trees); competing risks; recurrent events; copulas; degradation/RUM; forecasting; multistate; PyMC/Laplace Bayesian V; probability plots V; refit-GoF calibration U | array API; hosted Reliafy no-code app V; streaming U | [source](https://github.com/derrynknife/SurPyval) |
+| reliability 0.9.0 (2025-03-07) | 8 families with right censoring; Weibull mixtures/competing risks; DS/ZI/DSZI; stress-strength V | AICc/BIC/AD/LL GoF; KM/NA/Rank Adjustment; 24 ALT models; MCF/ROCOF V; GoF-refit U | in-memory; interactive plots V; streaming U | [source](https://github.com/MatthewReid854/reliability) |
 | fitter 1.8.0 docs (2026) | scans SciPy distributions P | SSE/AIC/BIC/KS displayed; calibrated GoF U | full scans noted slow; streaming U | [P](https://fitter.readthedocs.io/en/latest/references.html) |
-| distfit latest docs (2026) | multi-family fitting P | tests/ranking P; GoF-refit U | no verified streaming contract | [P](https://erdogant.github.io/distfit/) |
+| distfit 2.0.3 (2026-09-20) | 90+ distributions; parametric/non-parametric/discrete; Gaussian-copula multivariate V | RSS/SSE, Wasserstein, KS, Energy scoring; CIs with fdr_bh P; GoF-refit U; censoring support U | no verified streaming contract | [source](https://github.com/erdogant/distfit) |
 | Phitter JOSS 2025 | broad continuous/discrete fitting P | three GoF tests P; refit calibration U | benchmark/scale contract U | [P](https://joss.theoj.org/papers/10.21105/joss.07625) |
-| lifelines latest docs (2026) | survival/covariate models, not general selection P | survival diagnostics/inference P | dataframe-oriented P | [P](https://lifelines.readthedocs.io/) |
+| lifelines 0.30.3 (2026-03-05) | CoxPH + Weibull/LogNormal/LogLogistic AFT with formula covariates; left/interval-censored parametric API V; AalenAdditive experimental P | concordance; calibration curves; k-fold CV; assumption checks P | pandas DataFrame-oriented; not a general distribution selector | [source](https://github.com/CamDavidsonPilon/lifelines) |
 | lmoments3 1.0.8 (2024-10-18) | sample L-moments + selected fits V | GoF/censoring/streaming U | arrays P | [V](https://lmoments3.readthedocs.io/stable/api.html) |
 | pyextremes latest docs (2026) | EVT workflow P | EVT diagnostics P | external-memory U | [P](https://georgebv.github.io/pyextremes/) |
 | PreliZ/PyMC current docs (2026) | prior elicitation/Bayesian modelling, not automatic general fitting P | posterior predictive checking P | backend dependent P | [P](https://preliz.readthedocs.io/), [P](https://www.pymc.io/projects/docs/en/stable/learn/core_notebooks/posterior_predictive.html) |
