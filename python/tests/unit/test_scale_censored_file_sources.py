@@ -28,7 +28,12 @@ from veridist.families.exponential import ExponentialFitSuccess
 from veridist.scale import NumpySource, fit
 from veridist.scale._arrow import ArrowSource, ParquetSource
 from veridist.scale._duckdb import DuckDBSource
-from veridist.scale._errors import ScaleSourceError, ScaleSourceErrorCode
+from veridist.scale._errors import (
+    ScaleSourceError,
+    ScaleSourceErrorCode,
+    ScaleStateError,
+    ScaleStateErrorCode,
+)
 from veridist.scale._polars import PolarsSource
 
 TIMES: tuple[float, ...] = (1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
@@ -68,7 +73,9 @@ def _duckdb_pair(
     times: tuple[float, ...] = TIMES, status: tuple[int, ...] = STATUS
 ) -> tuple[Any, str]:
     connection = duckdb.connect()
-    listing = ", ".join(f"({time}, {value})" for time, value in zip(times, status))
+    # The time literal is cast to DOUBLE: an uncast ``1.0`` is a DECIMAL, which
+    # the value policy refuses (the statuses stay integers, which it accepts).
+    listing = ", ".join(f"({time}::DOUBLE, {value})" for time, value in zip(times, status))
     return connection, f"select * from (values {listing}) t(x, s)"
 
 
@@ -204,7 +211,8 @@ class ParquetCensoredSourceTests(_PairAssertions):
             with self.subTest(status_type=str(status_type)):
                 root = Path(self._directory.name) / f"dtype-{status_type}"
                 root.mkdir()
-                path = _write_parquet(root, status_type=status_type)
+                # One row group, so the first partition holds every row.
+                path = _write_parquet(root, status_type=status_type, row_group_size=6)
                 source = ParquetSource(path, "x", status_column="s")
                 self.assert_pairs(list(source.batches(source.partitions()[0])), TIMES, STATUS)
 
@@ -230,9 +238,9 @@ class ParquetCensoredSourceTests(_PairAssertions):
         root = Path(self._directory.name) / "bad-status"
         root.mkdir()
         path = _write_parquet(root, status=(1, 0, 2, 0, 1, 0))
-        with self.assertRaises(ScaleSourceError) as caught:
+        with self.assertRaises(ScaleStateError) as caught:
             fit(ParquetSource(path, "x", status_column="s"), "exponential")
-        self.assertIs(caught.exception.code, ScaleSourceErrorCode.STATUS_VALUE_INVALID)
+        self.assertIs(caught.exception.code, ScaleStateErrorCode.STATUS_VALUE_INVALID)
 
     def test_checkpoint_resume_is_bit_identical(self) -> None:
         store = os.path.join(self._directory.name, "checkpoint.sqlite")

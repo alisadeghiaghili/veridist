@@ -21,6 +21,12 @@ and capped at ``max_rows`` with zero-copy slices, so the accepted types, the
 refusal of nulls, NaN and infinities, and the error codes are those of the Arrow
 source.
 
+A status column. ``status_column=`` (a field name different from the projected
+one) makes the source censored: both columns are selected, the batches are
+``(times, status)`` pairs and both go through the Arrow value policy; a fit then
+takes the right-censored exponential vertical and every other family is refused
+with ``CENSORED_FIT_UNAVAILABLE``.
+
 A source can be read again: each call of ``batches`` re-reads the frame or runs the
 plan again. The caller must keep the data unchanged (and the plan deterministic)
 between reads; nothing checks this, which is why the partition is not resumable.
@@ -36,7 +42,13 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from typing import Any, Final
 
-from veridist.scale._arrow import check_column_name, column_batches, load_optional
+from veridist.scale._arrow import (
+    check_column_name,
+    check_status_column_name,
+    column_batches,
+    load_optional,
+    pair_batches,
+)
 from veridist.scale._errors import ScaleSourceError, ScaleSourceErrorCode
 from veridist.scale._sources import (
     DEFAULT_MAX_ROWS,
@@ -112,7 +124,9 @@ class PolarsSource:
     The frame is a ``polars.DataFrame`` (read from memory, zero-copy) or a
     ``polars.LazyFrame`` (run by the streaming engine, never materialised whole).
     The projection is pushed down: only the named column is selected. The one
-    partition has fingerprint level ``NONE``, so it is not resumable.
+    partition has fingerprint level ``NONE``, so it is not resumable. With
+    ``status_column`` the source is censored and its batches are
+    ``(times, status)`` pairs.
 
     Example::
 
@@ -128,24 +142,38 @@ class PolarsSource:
         Traceback (most recent call last):
             ...
         veridist.scale._errors.ScaleSourceError: COLUMN_NOT_FOUND
+        >>> censored = pl.DataFrame({"x": [1.0, 2.0], "s": [1, 0]})
+        >>> source = PolarsSource(censored, "x", status_column="s")
+        >>> [(t.tolist(), s.tolist()) for t, s in source.batches(source.partitions()[0])]
+        [([1.0, 2.0], [1.0, 0.0])]
     """
 
     PARTITION_ID: Final = "polars"
 
-    __slots__ = ("_frame", "_index", "_lazy", "_rows")
+    __slots__ = ("_frame", "_index", "_lazy", "_rows", "_status_index")
 
-    def __init__(self, frame: object, column: str) -> None:
+    def __init__(
+        self, frame: object, column: str, *, status_column: str | None = None
+    ) -> None:
         """Bind the source to one column of ``frame``; nothing is read yet.
 
         :param frame: a ``polars.LazyFrame`` or a ``polars.DataFrame``.
         :param column: the name of the column to project; a non-empty string.
-        :raises TypeError: for a column that is not a non-empty string, or a frame
-            that is neither a ``LazyFrame`` nor a ``DataFrame``.
-        :raises ScaleSourceError: with ``COLUMN_NOT_FOUND`` when the column is not
-            in the frame's schema, or ``SOURCE_UNREADABLE`` when the schema cannot
-            be collected (a plan that fails to resolve, a file that cannot open).
+        :param status_column: ``None`` (an exact source) or the name of the
+            status column (0 = independent right censoring, 1 = exact event),
+            a non-empty string different from ``column``; the source is then
+            censored and yields ``(times, status)`` pairs.
+        :raises TypeError: for a column that is not a non-empty string, a
+            ``status_column`` that is neither a non-empty string nor ``None``, or
+            a frame that is neither a ``LazyFrame`` nor a ``DataFrame``.
+        :raises ValueError: when the status column is the time column itself.
+        :raises ScaleSourceError: with ``COLUMN_NOT_FOUND`` when the column (or
+            the status column) is not in the frame's schema, or
+            ``SOURCE_UNREADABLE`` when the schema cannot be collected (a plan
+            that fails to resolve, a file that cannot open).
         """
         check_column_name(column)
+        status = check_status_column_name(column, status_column)
         pl = polars_module()
         _pyarrow_module()
         if isinstance(frame, pl.LazyFrame):
@@ -160,8 +188,19 @@ class PolarsSource:
             raise ScaleSourceError(ScaleSourceErrorCode.SOURCE_UNREADABLE) from error
         if column not in names:
             raise ScaleSourceError(ScaleSourceErrorCode.COLUMN_NOT_FOUND)
+        if status is not None and status not in names:
+            raise ScaleSourceError(ScaleSourceErrorCode.COLUMN_NOT_FOUND)
         self._frame: Any = frame
         self._index = names.index(column)
+        self._status_index: int | None = (
+            None if status is None else names.index(status)
+        )
+
+    @property
+    def has_status(self) -> bool:
+        """Whether the source carries a status column (right-censored fits)."""
+
+        return self._status_index is not None
 
     def partitions(self) -> tuple[Partition, ...]:
         """The one partition: the row count of a ``DataFrame`` (``None`` for a plan),
@@ -194,12 +233,14 @@ class PolarsSource:
         Every chunk goes through the Arrow value policy of
         :func:`~veridist.scale._arrow.arrow_float64`, so the accepted types, the
         refusal of nulls, NaN and infinities, and the error codes are those of the
-        Arrow source. Each call re-reads the frame or re-runs the plan; the caller
+        Arrow source. A censored source yields ``(times, status)`` pairs over the
+        same rows. Each call re-reads the frame or re-runs the plan; the caller
         must keep the data unchanged between reads.
 
         :param partition: the partition this source returned from ``partitions()``.
         :param max_rows: the rows of one batch, at least 1.
-        :returns: an iterator of one-dimensional float64 arrays.
+        :returns: an iterator of one-dimensional float64 arrays, or of
+            ``(times, status)`` pairs for a censored source.
         :raises ValueError: for a ``max_rows`` that is not a built-in integer of at
             least 1, or a partition that is not this source's.
         :raises ScaleSourceError: as the Arrow source (value policy and
@@ -217,16 +258,26 @@ class PolarsSource:
     def _read(self, pl: Any, pa: Any, max_rows: int) -> Iterator[Any]:
         """The validated batches: the projection re-run, chunk by chunk.
 
-        ``nth`` selects by position, so the name is never read as a pattern. A
-        failure Polars or Arrow reports is ``SOURCE_UNREADABLE``; an exception
-        raised by the caller's own Python function inside the plan is not a source
-        failure and propagates unchanged.
+        ``nth`` selects by position, so the name is never read as a pattern; a
+        censored source selects the status column next to the time column, in
+        that order. A failure Polars or Arrow reports is ``SOURCE_UNREADABLE``;
+        an exception raised by the caller's own Python function inside the plan
+        is not a source failure and propagates unchanged.
         """
         # ``nth`` selects by position, so the name is never read as a pattern.
-        projected = self._frame.select(pl.nth(self._index))
+        if self._status_index is None:
+            projected = self._frame.select(pl.nth(self._index))
+        else:
+            projected = self._frame.select(
+                pl.nth(self._index), pl.nth(self._status_index)
+            )
         try:
             chunks = collect_batches(projected, max_rows) if self._lazy else (projected,)
             for chunk in chunks:
-                yield from column_batches(chunk.to_arrow().to_batches(), 0, max_rows)
+                batches = chunk.to_arrow().to_batches()
+                if self._status_index is None:
+                    yield from column_batches(batches, 0, max_rows)
+                else:
+                    yield from pair_batches(batches, 0, 1, max_rows)
         except (pl.exceptions.PolarsError, pa.ArrowException, OSError) as error:
             raise ScaleSourceError(ScaleSourceErrorCode.SOURCE_UNREADABLE) from error

@@ -25,6 +25,12 @@ NaN and infinities, and the error codes are those of the Arrow source. The colum
 types are DuckDB's own: a ``DECIMAL``, ``HUGEINT``, ``VARCHAR`` or ``BOOLEAN``
 column is refused, ``DOUBLE``, ``FLOAT`` and the integer types are accepted.
 
+A status column. ``status_column=`` (a field name different from the projected
+one) makes the source censored: both columns are projected, the batches are
+``(times, status)`` pairs and both go through the Arrow value policy; a fit then
+takes the right-censored exponential vertical and every other family is refused
+with ``CENSORED_FIT_UNAVAILABLE``.
+
 A source can be read again: each call of ``batches`` runs the relation again. The
 caller must keep the data unchanged between reads; nothing checks this, which is
 why the partition is not resumable. The rows of a result without an ``ORDER BY``
@@ -39,7 +45,13 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from typing import Any, Final
 
-from veridist.scale._arrow import check_column_name, column_batches, load_optional
+from veridist.scale._arrow import (
+    check_column_name,
+    check_status_column_name,
+    column_batches,
+    load_optional,
+    pair_batches,
+)
 from veridist.scale._errors import ScaleSourceError, ScaleSourceErrorCode
 from veridist.scale._sources import (
     DEFAULT_MAX_ROWS,
@@ -196,6 +208,8 @@ class DuckDBSource:
     exactly one query. The one partition has fingerprint level ``NONE``, so it is
     not resumable, and one connection runs one result at a time: the source must
     be read to its end, or dropped, before the same connection is used again.
+    With ``status_column`` the source is censored and its batches are
+    ``(times, status)`` pairs.
 
     Example::
 
@@ -212,37 +226,68 @@ class DuckDBSource:
         Traceback (most recent call last):
             ...
         ValueError: sql must be a query that returns rows
+        >>> censored = (
+        ...     duckdb.connect(),
+        ...     "SELECT 1.0::DOUBLE AS x, 1 AS s UNION ALL SELECT 2.0::DOUBLE, 0",
+        ... )
+        >>> source = DuckDBSource(censored, "x", status_column="s")
+        >>> [(t.tolist(), s.tolist()) for t, s in source.batches(source.partitions()[0])]
+        [([1.0], [1.0]), ([2.0], [0.0])]
     """
 
     PARTITION_ID: Final = "duckdb"
 
-    __slots__ = ("_relation",)
+    __slots__ = ("_relation", "_status_column")
 
-    def __init__(self, source: object, column: str) -> None:
+    def __init__(
+        self, source: object, column: str, *, status_column: str | None = None
+    ) -> None:
         """Bind the source to one column of ``source``; the relation is projected now.
 
         :param source: a ``duckdb.DuckDBPyRelation`` or a ``(connection, sql)``
             pair whose string is exactly one query that returns rows.
         :param column: the name of the column to project; a non-empty string,
             taken literally (quoted as a SQL identifier).
-        :raises TypeError: for a column that is not a non-empty string, or a source
-            that is neither a relation nor a well-formed pair.
-        :raises ValueError: when the pair's string is not exactly one query.
-        :raises ScaleSourceError: with ``COLUMN_NOT_FOUND`` when the column is not
-            the relation's exactly once, or ``SOURCE_UNREADABLE`` when DuckDB
-            reports an error (a plan that fails to run, a column that cannot
-            resolve).
+        :param status_column: ``None`` (an exact source) or the name of the
+            status column (0 = independent right censoring, 1 = exact event),
+            a non-empty string different from ``column``, taken literally; the
+            source is then censored and yields ``(times, status)`` pairs.
+        :raises TypeError: for a column that is not a non-empty string, a
+            ``status_column`` that is neither a non-empty string nor ``None``, or
+            a source that is neither a relation nor a well-formed pair.
+        :raises ValueError: when the pair's string is not exactly one query, or
+            the status column is the time column itself.
+        :raises ScaleSourceError: with ``COLUMN_NOT_FOUND`` when the column (or
+            the status column) is not the relation's exactly once, or
+            ``SOURCE_UNREADABLE`` when DuckDB reports an error (a plan that fails
+            to run, a column that cannot resolve).
         """
         check_column_name(column)
+        status = check_status_column_name(column, status_column)
         duckdb = duckdb_module()
         _pyarrow_module()
         try:
             relation = _as_relation(duckdb, source)
             if relation.columns.count(column) != 1:
                 raise ScaleSourceError(ScaleSourceErrorCode.COLUMN_NOT_FOUND)
-            self._relation: Any = relation.project(_quoted(column))
+            if status is not None and relation.columns.count(status) != 1:
+                raise ScaleSourceError(ScaleSourceErrorCode.COLUMN_NOT_FOUND)
+            if status is None:
+                projected: Any = relation.project(_quoted(column))
+            else:
+                # ``project`` takes its columns as separate arguments; a list
+                # would be one expression (a list literal), not two columns.
+                projected = relation.project(_quoted(column), _quoted(status))
+            self._relation: Any = projected
+            self._status_column = status
         except duckdb.Error as error:
             raise ScaleSourceError(ScaleSourceErrorCode.SOURCE_UNREADABLE) from error
+
+    @property
+    def has_status(self) -> bool:
+        """Whether the source carries a status column (right-censored fits)."""
+
+        return self._status_column is not None
 
     def partitions(self) -> tuple[Partition, ...]:
         """The one partition: unknown row count, no fingerprint, hence not resumable.
@@ -282,7 +327,8 @@ class DuckDBSource:
 
         :param partition: the partition this source returned from ``partitions()``.
         :param max_rows: the rows of one batch, at least 1.
-        :returns: an iterator of one-dimensional float64 arrays.
+        :returns: an iterator of one-dimensional float64 arrays, or of
+            ``(times, status)`` pairs for a censored source.
         :raises ValueError: for a ``max_rows`` that is not a built-in integer of at
             least 1, or a partition that is not this source's.
         :raises ScaleSourceError: as the Arrow source, and ``SOURCE_UNREADABLE``
@@ -301,10 +347,16 @@ class DuckDBSource:
         """The validated batches: the relation streamed, slice by slice.
 
         The relation runs again per call and is never materialised whole; every
-        batch is capped and goes through the Arrow value policy. A DuckDB or Arrow
-        failure while running or streaming is ``SOURCE_UNREADABLE``.
+        batch is capped and goes through the Arrow value policy. A censored source
+        yields ``(times, status)`` pairs: the projection holds the status column
+        next to the time column, in that order. A DuckDB or Arrow failure while
+        running or streaming is ``SOURCE_UNREADABLE``.
         """
         try:
-            yield from column_batches(to_arrow_reader(self._relation, max_rows), 0, max_rows)
+            reader = to_arrow_reader(self._relation, max_rows)
+            if self._status_column is None:
+                yield from column_batches(reader, 0, max_rows)
+            else:
+                yield from pair_batches(reader, 0, 1, max_rows)
         except (duckdb.Error, pa.ArrowException) as error:
             raise ScaleSourceError(ScaleSourceErrorCode.SOURCE_UNREADABLE) from error
