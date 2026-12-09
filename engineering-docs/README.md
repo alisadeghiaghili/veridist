@@ -29,6 +29,7 @@ not make.
 | `conventions.md` | Engineering conventions, with the mixed authority stated in its own status header. |
 | `decisions-2026-08-20.md` | The dated register translating direct maintainer decisions into ADR status changes. |
 | `competitive-landscape.md`, `competitive-feature-matrix.md`, `competitive-feature-matrix.csv`, `competitive-evidence-policy.md` | The competitive-coverage strategy, its source-locked feature matrix, and the evidence policy gating competitive claims. |
+| `gap-closure-plan-2026-12.md` | The December 2026 internal gap-closure plan sequencing competitive gaps into evidence-gated work packages. |
 | `evidence/scale-csv-exponential-v1.md` | The historical SCALE-CSV-EXP-01 snapshot. Current machine-readable evidence is under `python/evidence/`. |
 | `migration/README.md` | The contract for the legacy-salvage migration ledger; the ledger data lives in `python/quality/migration/`. |
 | `v1-readiness.md`, `v1-roadmap.md`, `v1-test-plan.md` | The v1 readiness ledger, the 90-day delivery plan, and the v1 test plan. |
