@@ -38,12 +38,16 @@ from typing import Any, ClassVar
 from veridist.scale._accumulator import MAX_ELEMENT_UNITS, units_to_fraction
 from veridist.scale._errors import ScaleStateError, ScaleStateErrorCode
 from veridist.scale._kernels import (
+    float64_batch,
     logarithms,
+    require_finite,
     require_non_negative,
     require_positive,
+    require_status_values,
 )
 from veridist.scale._squares import MAX_SQUARE_UNITS, SQUARE_UNITS_EXPONENT, squares_units
 from veridist.scale._state import ExactSumsState, batch_units
+from veridist.statistics.log_likelihood import MAX_OBSERVATION_COUNT
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +180,104 @@ class ExponentialState(ExactSumsState[ExponentialStatistics]):
             Fraction(6, 1)
         """
         return ExponentialStatistics(self.count, ExactStatistic.of(units_to_fraction(self.sums[0])))
+
+
+@dataclass(frozen=True, slots=True)
+class ExponentialCensoredStatistics:
+    """Observation count, event count and total time on test ``sum t``."""
+
+    count: int
+    event_count: int
+    total_time: ExactStatistic
+
+
+@dataclass(frozen=True, slots=True)
+class ExponentialCensoredState(ExactSumsState[ExponentialCensoredStatistics]):
+    """Exact state for the right-censored exponential family: ``n``, ``sum t`` and ``r``.
+
+    ``sums[0]`` is the total time on test — the sum of every observation time,
+    exact events and right-censored alike — and ``sums[1]`` is the event count:
+    one per exact observation and none per right-censored one. Both are exact
+    integer sums in units of ``2**-1074``, so the state depends on the multiset
+    of observations only. The state is updated with the ``(times, status)`` pairs
+    a censored source yields, not with plain arrays.
+    """
+
+    STATE_TAG: ClassVar[str] = "scale.exponential.censored"
+    SCHEMA_VERSION: ClassVar[int] = 1
+    SUM_COUNT: ClassVar[int] = 2
+
+    @staticmethod
+    def _batch_sums(values: Any) -> tuple[int, ...]:
+        """The exact sums of one validated ``(times, status)`` pair batch.
+
+        ``values`` is the pair :meth:`update` has split and validated; the
+        signature follows the base contract, which the override feeds with the
+        pair instead of a single array.
+
+        :raises ScaleStateError: with ``VALUE_OUT_OF_SUPPORT`` for a negative
+            time and ``STATUS_VALUE_INVALID`` for a status outside ``{0, 1}``.
+        """
+
+        times, status = values
+        require_non_negative(times)
+        require_status_values(status)
+        return (batch_units(times), batch_units(status))
+
+    def update(self, batch: object) -> Self:
+        """A new state with one more ``(times, status)`` pair batch added.
+
+        ``TypeError`` when ``batch`` is not a pair of two arrays, or an array is
+        not float64 or not one-dimensional; ``ValueError`` when the pair lengths
+        differ; ``ScaleStateError`` for a non-finite time or status, a negative
+        time, a status outside ``{0, 1}`` or a count beyond ``2**64 - 1``. A
+        refused batch leaves nothing changed.
+
+        Example::
+
+            >>> import numpy as np
+            >>> from veridist.scale._one_pass import ExponentialCensoredState
+            >>> state = ExponentialCensoredState.empty().update(
+            ...     (np.array([1.0, 2.0, 3.0]), np.array([1.0, 0.0, 1.0]))
+            ... )
+            >>> (state.count, state.sums[1] // (1 << 1074))
+            (3, 2)
+        """
+
+        if not isinstance(batch, tuple) or len(batch) != 2:
+            raise TypeError("a censored batch is a (times, status) pair")
+        times = float64_batch(batch[0])
+        status = float64_batch(batch[1])
+        if times.shape[0] != status.shape[0]:
+            raise ValueError("times and status batches must have equal length")
+        size = int(times.shape[0])
+        if self.count > MAX_OBSERVATION_COUNT - size:
+            raise ScaleStateError(ScaleStateErrorCode.OBSERVATION_LIMIT_EXCEEDED)
+        require_finite(times)
+        require_finite(status)
+        added = self._batch_sums((times, status))
+        sums = tuple(total + units for total, units in zip(self.sums, added, strict=True))
+        return type(self)(self.count + size, sums)
+
+    def finalize(self) -> ExponentialCensoredStatistics:
+        """The count, the event count and the exact total time with its rounded value.
+
+        Example::
+
+            >>> import numpy as np
+            >>> from veridist.scale._one_pass import ExponentialCensoredState
+            >>> stats = ExponentialCensoredState.empty().update(
+            ...     (np.array([1.0, 2.0, 3.0]), np.array([1.0, 0.0, 1.0]))
+            ... ).finalize()
+            >>> (stats.count, stats.event_count, stats.total_time.rounded)
+            (3, 2, 6.0)
+            >>> stats.total_time.exact
+            Fraction(6, 1)
+        """
+
+        total = units_to_fraction(self.sums[0])
+        events = units_to_fraction(self.sums[1])
+        return ExponentialCensoredStatistics(self.count, int(events), ExactStatistic.of(total))
 
 
 @dataclass(frozen=True, slots=True)

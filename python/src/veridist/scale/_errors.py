@@ -30,6 +30,10 @@ class ScaleStateErrorCode(StrEnum):
         the exponential family, not strictly positive for the gamma and lognormal
         families. The fits of ``gamma``, ``lognormal`` and ``weibull_min`` report
         the family failure ``INVALID_SUPPORT`` instead of propagating this code.
+    ``STATUS_VALUE_INVALID``
+        a status value of a censored batch outside ``{0, 1}`` (0 = independent
+        right censoring, 1 = exact event); left censoring (2), interval censoring
+        (3) and every other value are refused at scale until their fits exist.
     ``OBSERVATION_LIMIT_EXCEEDED``
         an exact state update or merge whose observation count would pass
         ``2**64 - 1``; the count is capped, never wrapped around.
@@ -51,6 +55,7 @@ class ScaleStateErrorCode(StrEnum):
 
     NON_FINITE_VALUE = "NON_FINITE_VALUE"
     VALUE_OUT_OF_SUPPORT = "VALUE_OUT_OF_SUPPORT"
+    STATUS_VALUE_INVALID = "STATUS_VALUE_INVALID"
     OBSERVATION_LIMIT_EXCEEDED = "OBSERVATION_LIMIT_EXCEEDED"
     TOTAL_NOT_REPRESENTABLE = "TOTAL_NOT_REPRESENTABLE"
     INCOMPATIBLE_STATE = "INCOMPATIBLE_STATE"
@@ -118,6 +123,10 @@ class ScaleSourceErrorCode(StrEnum):
         a NaN in the projected column.
     ``NON_FINITE_VALUE``
         an infinity in the projected column.
+    ``CENSORED_FIT_UNAVAILABLE``
+        a source that carries a status column was given to a family without a
+        censored fit; the exponential family is the only one that fits
+        right-censored data at scale so far. The refusal comes before any read.
     ``SOURCE_NOT_FOUND``
         a Parquet path that is neither a file nor a directory, a list of paths
         that holds no Parquet file, or an empty list of paths.
@@ -152,6 +161,7 @@ class ScaleSourceErrorCode(StrEnum):
     NULL_VALUE = "NULL_VALUE"
     NAN_VALUE = "NAN_VALUE"
     NON_FINITE_VALUE = "NON_FINITE_VALUE"
+    CENSORED_FIT_UNAVAILABLE = "CENSORED_FIT_UNAVAILABLE"
     SOURCE_NOT_FOUND = "SOURCE_NOT_FOUND"
     SOURCE_UNREADABLE = "SOURCE_UNREADABLE"
     SOURCE_CONSUMED = "SOURCE_CONSUMED"

@@ -982,7 +982,7 @@
     {
       "id": "DOC-MSG-LD-02",
       "page": "large-data.md",
-      "source": "`veridist.scale` fits the six families to exact observations that are read from files, dataframes or a database in bounded batches, so the memory a fit needs does not grow with the number of rows. This page explains how to choose a source, how often the data is read, how to read it in parallel, how to continue an interrupted run, and how far the results can be trusted. Import the engine with `from veridist import scale`; its names are not exported at the top level of the package."
+      "source": "`veridist.scale` fits the six families to exact observations that are read from files, dataframes or a database in bounded batches, so the memory a fit needs does not grow with the number of rows; a source that carries a status column additionally lets the exponential family fit independent right-censored observations. This page explains how to choose a source, how often the data is read, how to read it in parallel, how to continue an interrupted run, and how far the results can be trusted. Import the engine with `from veridist import scale`; its names are not exported at the top level of the package."
     },
     {
       "id": "DOC-MSG-LD-03",
@@ -992,7 +992,7 @@
     {
       "id": "DOC-MSG-LD-04",
       "page": "large-data.md",
-      "source": "The engine takes exact observations only: finite numbers without censoring, weights or truncation. It supports all six families: `exponential`, `normal`, `gamma` and `lognormal` read the data once, and `weibull_min` and `gumbel_right` read it several times. Right censoring at scale is not supported yet; use the in-memory `fit` for censored data."
+      "source": "The engine takes finite numbers: exact observations for every family, and — through a source that carries a status column — independent right-censored observations for the exponential family. It supports all six families: `exponential`, `normal`, `gamma` and `lognormal` read the data once, and `weibull_min` and `gumbel_right` read it several times. Left and interval censoring, weights and truncation at scale are not supported; use the in-memory `fit` for those kinds of data."
     },
     {
       "id": "DOC-MSG-LD-05",
@@ -1017,7 +1017,7 @@
     {
       "id": "DOC-MSG-LD-09",
       "page": "large-data.md",
-      "source": "`NumpySource(values, partition_rows=None)` reads a one-dimensional numpy array in place. It has one partition, or one per `partition_rows` rows, and every partition has a content fingerprint."
+      "source": "`NumpySource(values, partition_rows=None, status=None)` reads a one-dimensional numpy array in place. It has one partition, or one per `partition_rows` rows, and every partition has a content fingerprint. With `status` — an array of the same length holding 0 for an independent right censoring and 1 for an exact event — the source is censored: its batches are `(times, status)` pairs, the exponential fit takes the right-censored vertical, and every other family is refused with `CENSORED_FIT_UNAVAILABLE` before any read."
     },
     {
       "id": "DOC-MSG-LD-10",
@@ -1052,7 +1052,7 @@
     {
       "id": "DOC-MSG-LD-16",
       "page": "large-data.md",
-      "source": "A value outside the support of the family, such as a negative time, is a `ScaleStateError` with the code `VALUE_OUT_OF_SUPPORT`. As in memory, `gamma`, `lognormal` and `weibull_min` return it instead as the fit failure `INVALID_SUPPORT`."
+      "source": "A value outside the support of the family, such as a negative time, is a `ScaleStateError` with the code `VALUE_OUT_OF_SUPPORT`. As in memory, `gamma`, `lognormal` and `weibull_min` return it instead as the fit failure `INVALID_SUPPORT`. A censored batch additionally refuses a status outside `{0, 1}` with the code `STATUS_VALUE_INVALID`."
     },
     {
       "id": "DOC-MSG-LD-17",
@@ -1232,7 +1232,7 @@
     {
       "id": "DOC-MSG-LD-52",
       "page": "large-data.md",
-      "source": "Not supported at scale: right censoring, weights, truncation, covariates, distributed executors, checkpoint stores other than local SQLite, source classes of your own, and bootstrap or refit Monte Carlo tests. The <a href=\"../../KNOWN_LIMITS.md\">known limits</a> record the exact boundary."
+      "source": "Not supported at scale: left and interval censoring, weights, truncation, covariates, distributed executors, checkpoint stores other than local SQLite, source classes of your own, and bootstrap or refit Monte Carlo tests. The <a href=\"../../KNOWN_LIMITS.md\">known limits</a> record the exact boundary."
     },
     {
       "id": "DOC-MSG-LD-53",
@@ -1297,12 +1297,12 @@
     {
       "id": "DOC-MSG-LD-56",
       "page": "large-data.md",
-      "source": "`ScaleSourceError`: the codes `OPTIONAL_DEPENDENCY_MISSING`, `COLUMN_NOT_FOUND`, `UNSUPPORTED_DTYPE`, `LOSSY_CAST`, `NULL_VALUE`, `NAN_VALUE`, `NON_FINITE_VALUE`, `SOURCE_NOT_FOUND`, `SOURCE_UNREADABLE`, `SOURCE_CONSUMED`, `PARTITION_CHANGED`, `SPOOL_REQUIRED`, `SPOOL_LIMIT_EXCEEDED`, `SPOOL_CHANGED` and `SPOOL_UNAVAILABLE`."
+      "source": "`ScaleSourceError`: the codes `OPTIONAL_DEPENDENCY_MISSING`, `COLUMN_NOT_FOUND`, `UNSUPPORTED_DTYPE`, `LOSSY_CAST`, `NULL_VALUE`, `NAN_VALUE`, `NON_FINITE_VALUE`, `CENSORED_FIT_UNAVAILABLE`, `SOURCE_NOT_FOUND`, `SOURCE_UNREADABLE`, `SOURCE_CONSUMED`, `PARTITION_CHANGED`, `SPOOL_REQUIRED`, `SPOOL_LIMIT_EXCEEDED`, `SPOOL_CHANGED` and `SPOOL_UNAVAILABLE`."
     },
     {
       "id": "DOC-MSG-LD-57",
       "page": "large-data.md",
-      "source": "`ScaleStateError`: the codes `NON_FINITE_VALUE`, `VALUE_OUT_OF_SUPPORT`, `OBSERVATION_LIMIT_EXCEEDED`, `TOTAL_NOT_REPRESENTABLE`, `INCOMPATIBLE_STATE`, `STATE_BYTES_INVALID`, `STATE_TAG_MISMATCH` and `STATE_VERSION_UNSUPPORTED`."
+      "source": "`ScaleStateError`: the codes `NON_FINITE_VALUE`, `VALUE_OUT_OF_SUPPORT`, `STATUS_VALUE_INVALID`, `OBSERVATION_LIMIT_EXCEEDED`, `TOTAL_NOT_REPRESENTABLE`, `INCOMPATIBLE_STATE`, `STATE_BYTES_INVALID`, `STATE_TAG_MISMATCH` and `STATE_VERSION_UNSUPPORTED`."
     },
     {
       "id": "DOC-MSG-LD-58",

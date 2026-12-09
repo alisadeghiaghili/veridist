@@ -4,6 +4,21 @@ This changelog covers only the nested `veridist` package. The repository-root
 legacy changelog describes the frozen `distfit_pro` history and is not a
 Veridist release record.
 
+## [Unreleased]
+
+### Added
+
+- Right-censored exponential fits at scale: `NumpySource` takes a `status`
+  array (0 = independent right censoring, 1 = exact event), a censored source
+  folds an exact `ExponentialCensoredState` — observation count, total time on
+  test and event count, all exact integer sums — and `fit` returns the
+  in-memory censored exponential fit: the same failure codes, uncertainty and
+  estimate, with the bit-identical reproducibility of the exact one-pass path.
+  File sources with a status column, left and interval censoring, weights and
+  truncation at scale remain unavailable: a censored source given to another
+  family is refused with the new `CENSORED_FIT_UNAVAILABLE` code before any
+  read, and a status outside `{0, 1}` with the new `STATUS_VALUE_INVALID` code.
+
 ## [2.3.0] - 2026-12-09
 
 ### Added

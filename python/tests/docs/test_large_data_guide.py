@@ -176,7 +176,7 @@ class LargeDataContractTests(unittest.TestCase):
     def test_the_page_states_the_scope_and_the_reproducibility_tiers(self) -> None:
         text = page_text()
         for expected in (
-            "Right censoring at scale is not supported yet",
+            "Left and interval censoring, weights and truncation at scale are not supported",
             "bit-identical",
             "numeric environment",
             "bit identity is not promised",

@@ -81,6 +81,7 @@ CODES = {
         "NULL_VALUE",
         "NAN_VALUE",
         "NON_FINITE_VALUE",
+        "CENSORED_FIT_UNAVAILABLE",
         "SOURCE_NOT_FOUND",
         "SOURCE_UNREADABLE",
         "SOURCE_CONSUMED",
@@ -93,6 +94,7 @@ CODES = {
     scale.ScaleStateErrorCode: [
         "NON_FINITE_VALUE",
         "VALUE_OUT_OF_SUPPORT",
+        "STATUS_VALUE_INVALID",
         "OBSERVATION_LIMIT_EXCEEDED",
         "TOTAL_NOT_REPRESENTABLE",
         "INCOMPATIBLE_STATE",
@@ -255,6 +257,7 @@ class SignatureTests(unittest.TestCase):
             [
                 ("values", "POSITIONAL_OR_KEYWORD", "<required>"),
                 ("partition_rows", "KEYWORD_ONLY", None),
+                ("status", "KEYWORD_ONLY", None),
             ],
         )
         self.assertEqual(

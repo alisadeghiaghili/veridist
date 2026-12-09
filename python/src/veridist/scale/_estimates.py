@@ -58,10 +58,12 @@ from veridist.families.normal import (
     NormalFitFailureCode,
     NormalFitSuccess,
 )
+from veridist.scale._accumulator import units_to_fraction
 from veridist.scale._errors import ScaleStateError
 from veridist.scale._evidence import StateEvidence, model_of, squares_about
 from veridist.scale._one_pass import (
     ExactStatistic,
+    ExponentialCensoredState,
     ExponentialState,
     GammaState,
     LognormalState,
@@ -324,6 +326,52 @@ def fit_exponential_state(state: ExponentialState) -> ExponentialFit:
     return fit_exponential_reduction_state(
         ExponentialReductionState(
             statistics.count, statistics.count, statistics.total_time.rounded, 0.0
+        )
+    )
+
+
+def fit_exponential_censored_state(state: ExponentialCensoredState) -> ExponentialFit:
+    """The right-censored exponential fit of a folded state, by the in-memory checks.
+
+    ``rate = r / tau`` of the accumulated event count ``r`` and total time on
+    test ``tau``; the checks are functions of ``(r, tau)`` only, so they run by
+    building the same reduction state the in-memory censored fit takes and the
+    failure codes, the uncertainty and the estimate are the in-memory ones. A
+    total beyond the float range is the ``NUMERICAL_OVERFLOW`` failure, the one
+    refusal of this state's finalization.
+
+    :param state: the folded censored exponential state (count, exact total time
+        and exact event count).
+    :returns: an :class:`~veridist.families.exponential.ExponentialFitSuccess`
+        with ``rate = r / tau``, or an :class:`ExponentialFitFailure` with
+        ``EMPTY_SAMPLE``, ``NO_OBSERVED_EVENTS``, ``UNBOUNDED_LIKELIHOOD`` or
+        ``NUMERICAL_OVERFLOW``.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale._estimates import fit_exponential_censored_state
+        >>> from veridist.scale._one_pass import ExponentialCensoredState
+        >>> result = fit_exponential_censored_state(
+        ...     ExponentialCensoredState.empty().update(
+        ...         (np.array([1.0, 2.0, 3.0, 4.0]), np.array([1.0, 0.0, 0.0, 0.0]))
+        ...     )
+        ... )
+        >>> type(result).__name__, result.rate
+        ('ExponentialFitSuccess', 0.1)
+    """
+
+    try:
+        statistics = state.finalize()
+    except ScaleStateError:
+        # The only refusal of this state's finalization is a total beyond the float range.
+        events = int(units_to_fraction(state.sums[1]))
+        return ExponentialFitFailure(
+            ExponentialFitFailureCode.NUMERICAL_OVERFLOW, state.count, events, None
+        )
+    return fit_exponential_reduction_state(
+        ExponentialReductionState(
+            statistics.count, statistics.event_count, statistics.total_time.rounded, 0.0
         )
     )
 

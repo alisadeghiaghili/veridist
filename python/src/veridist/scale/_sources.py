@@ -359,6 +359,12 @@ class NumpySource:
     views, and an array of another supported dtype is widened one batch at a time.
     The caller must not modify the array while it is being read.
 
+    With ``status=`` the source is a censored source: the status array carries one
+    value per observation (0 = independent right censoring, 1 = exact event; the
+    values are checked at fold time), and ``batches()`` yields ``(times, status)``
+    pairs instead of plain arrays. The status array is read like the values and
+    covered by the partition fingerprints.
+
     Without ``partition_rows`` there is one partition, ``"array"``, whose fingerprint is at
     level ``CONTENT``: the SHA-256 of the array's dtype, shape and bytes, computed in
     bounded blocks each time ``partitions()`` is called. With ``partition_rows`` (a built-in
@@ -372,9 +378,11 @@ class NumpySource:
 
     PARTITION_ID: Final = "array"
 
-    __slots__ = ("_partition_rows", "_values")
+    __slots__ = ("_partition_rows", "_status", "_values")
 
-    def __init__(self, values: object, *, partition_rows: int | None = None) -> None:
+    def __init__(
+        self, values: object, *, partition_rows: int | None = None, status: object = None
+    ) -> None:
         """A source over a one-dimensional array, read in place and never copied.
 
         :param values: the array; a plain ``numpy.ndarray`` (a masked array is
@@ -382,10 +390,16 @@ class NumpySource:
         :param partition_rows: when given (a built-in integer of at least one), the
             array is cut into consecutive row ranges of that many rows (the last may
             be shorter); without it there is one partition.
-        :raises TypeError: unless ``values`` is a plain ``numpy.ndarray``, or for a
-            ``partition_rows`` that is not a built-in integer or ``None``.
-        :raises ValueError: unless ``values`` is one-dimensional, or for a
-            ``partition_rows`` below one.
+        :param status: ``None`` (an exact source) or the one-dimensional array of
+            observation statuses; a plain ``numpy.ndarray`` (a masked array is
+            refused) of an integer or float32/float64 dtype and the same length as
+            ``values``. The values themselves are checked at fold time.
+        :raises TypeError: unless ``values`` is a plain ``numpy.ndarray``, ``status``
+            is a plain ``numpy.ndarray`` or ``None``, or for a ``partition_rows``
+            that is not a built-in integer or ``None``.
+        :raises ValueError: unless ``values`` is one-dimensional, ``status`` is
+            one-dimensional and of the same length, or for a ``partition_rows``
+            below one.
         :raises ScaleSourceError: with ``UNSUPPORTED_DTYPE`` for a dtype the value
             policy does not accept.
         """
@@ -404,6 +418,24 @@ class NumpySource:
                 raise ValueError("partition_rows must be at least 1")
         self._values: Any = values
         self._partition_rows = partition_rows
+        self._status: Any = None
+        if status is not None:
+            if not isinstance(status, np.ndarray) or isinstance(status, np.ma.MaskedArray):
+                raise TypeError("status must be a numpy.ndarray or None")
+            if status.ndim != 1:
+                raise ValueError("status must be one-dimensional")
+            status_kind, status_size = status.dtype.kind, status.dtype.itemsize
+            if not (status_kind in "iu" or (status_kind == "f" and status_size in (4, 8))):
+                raise ScaleSourceError(ScaleSourceErrorCode.UNSUPPORTED_DTYPE)
+            if status.shape[0] != values.shape[0]:
+                raise ValueError("status must have the same length as values")
+            self._status = status
+
+    @property
+    def has_status(self) -> bool:
+        """Whether the source carries a status column (right-censored fits)."""
+
+        return self._status is not None
 
     @staticmethod
     def _content_digest(values: Any) -> str:
@@ -437,12 +469,23 @@ class NumpySource:
         """
 
         values = self._values
+        status = self._status
         step = self._partition_rows
         if step is None:
             total = int(values.shape[0])
-            fingerprint = canonical_digest(
-                "numpy", values.dtype.str, (total,), self._content_digest(values)
-            )
+            if status is None:
+                fingerprint = canonical_digest(
+                    "numpy", values.dtype.str, (total,), self._content_digest(values)
+                )
+            else:
+                fingerprint = canonical_digest(
+                    "numpy-censored",
+                    values.dtype.str,
+                    status.dtype.str,
+                    (total,),
+                    self._content_digest(values),
+                    self._content_digest(status),
+                )
             return (
                 Partition(self.PARTITION_ID, 0, total, fingerprint, FingerprintLevel.CONTENT),
             )
@@ -450,9 +493,21 @@ class NumpySource:
         for index in range(self._range_count()):
             part = values[index * step : (index + 1) * step]
             rows = int(part.shape[0])
-            fingerprint = canonical_digest(
-                "numpy", values.dtype.str, (rows,), index * step, self._content_digest(part)
-            )
+            if status is None:
+                fingerprint = canonical_digest(
+                    "numpy", values.dtype.str, (rows,), index * step, self._content_digest(part)
+                )
+            else:
+                part_status = status[index * step : (index + 1) * step]
+                fingerprint = canonical_digest(
+                    "numpy-censored",
+                    values.dtype.str,
+                    status.dtype.str,
+                    (rows,),
+                    index * step,
+                    self._content_digest(part),
+                    self._content_digest(part_status),
+                )
             found.append(
                 Partition(
                     f"{self.PARTITION_ID}#{index}",
@@ -476,7 +531,11 @@ class NumpySource:
     def batches(
         self, partition: Partition, *, max_rows: int = DEFAULT_MAX_ROWS
     ) -> Iterator[Any]:
-        """Validated float64 batches of at most ``max_rows`` rows, in array order."""
+        """Validated float64 batches of at most ``max_rows`` rows, in array order.
+
+        An exact source yields plain arrays; a censored source yields
+        ``(times, status)`` pairs over the same rows.
+        """
 
         bound = check_max_rows(max_rows)
         if not isinstance(partition, Partition):
@@ -500,11 +559,21 @@ class NumpySource:
         return start, min(start + step, total)
 
     def _read(self, rows: tuple[int, int], max_rows: int) -> Iterator[Any]:
-        """Yield the validated float64 batches of the row range ``[first, end)``."""
+        """Yield the validated float64 batches of the row range ``[first, end)``.
+
+        An exact source yields plain float64 batches; a censored source yields
+        ``(times, status)`` pairs of float64 batches over the same row range.
+        """
         values = self._values
+        status = self._status
         first, end = rows
         for start in range(first, end, max_rows):
-            yield float64_values(values[start : min(start + max_rows, end)])
+            stop = min(start + max_rows, end)
+            batch = float64_values(values[start:stop])
+            if status is None:
+                yield batch
+            else:
+                yield batch, float64_values(status[start:stop])
 
 
 StateT = TypeVar("StateT", bound=MergeableState[Any])
@@ -530,7 +599,8 @@ def fold_partition(
     rows = 0
     try:
         for batch in source.batches(partition, max_rows=max_rows):
-            rows += int(batch.shape[0])
+            times = batch[0] if isinstance(batch, tuple) else batch
+            rows += int(times.shape[0])
             state = state.update(batch)
     except ScaleStateError:
         if rows_read is not None:

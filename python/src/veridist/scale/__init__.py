@@ -1,8 +1,9 @@
 """The scale engine: fits and inference for data that does not fit in memory.
 
-``veridist.scale`` fits the six registered families to exact (uncensored) observations that
-are read from a source in bounded batches, so the memory a fit needs does not grow with the
-number of rows. The fit, its uncertainty and its goodness-of-fit report are computed from
+``veridist.scale`` fits the six registered families to exact observations that are read
+from a source in bounded batches, so the memory a fit needs does not grow with the number
+of rows; a source that carries a status column additionally lets the exponential family
+fit independent right-censored observations. The fit, its uncertainty and its goodness-of-fit report are computed from
 exact, mergeable statistics: the estimate does not depend on the batch size, the partition
 layout, the order of the rows, the executor, the number of workers, a spool or the point at
 which a run was interrupted and resumed. Within one numeric environment the result is
@@ -50,8 +51,10 @@ in Veridist, and each change is listed in the changelog. The private modules
 of the spool are not API either: a store written in another format is refused, never
 silently read, and the numbers a fit returns are specified by the reproducibility tiers
 and not by a format. The ``pool_factory`` field of the executors is a test hook and is not
-part of the contract. The scale engine takes exact observations only: right censoring,
-weights and truncation at scale are not supported.
+part of the contract. The scale engine fits exact observations for all six families,
+and — through a source that carries a status column — independent right-censored
+observations for the exponential family; left and interval censoring, weights and
+truncation at scale are not supported.
 
 Example::
 
