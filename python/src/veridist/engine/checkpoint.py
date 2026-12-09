@@ -741,8 +741,12 @@ class SQLiteCheckpointStore:
         :returns: a store bound to the freshly claimed file.
         :raises EngineContractError: ``CHECKPOINT_ALREADY_EXISTS`` when the
             file or row already exists; ``CHECKPOINT_STORAGE_FAILED`` on any
-            other I/O failure; whatever :meth:`CheckpointRecord.create` and
-            :meth:`_encode` raise for an invalid initial record.
+            other I/O failure, including a directory in the way of the path
+            even when the platform reports that collision as ``EEXIST`` — a
+            directory cannot hold a store, and ``CHECKPOINT_ALREADY_EXISTS``
+            describes a store that already exists at the path; whatever
+            :meth:`CheckpointRecord.create` and :meth:`_encode` raise for an
+            invalid initial record.
 
         Example::
 
@@ -787,6 +791,13 @@ class SQLiteCheckpointStore:
         try:
             descriptor = os.open(store._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
         except FileExistsError:
+            if store._path.is_dir():
+                # Some kernels and file systems surface the exclusive claim over
+                # an existing directory as EEXIST instead of a directory-specific
+                # errno. A directory cannot hold a checkpoint store file, so the
+                # collision is a storage failure: CHECKPOINT_ALREADY_EXISTS
+                # describes a store that already exists at the path, nothing else.
+                raise EngineContractError(FailureCode.CHECKPOINT_STORAGE_FAILED) from None
             raise EngineContractError(FailureCode.CHECKPOINT_ALREADY_EXISTS) from None
         except OSError:
             raise EngineContractError(FailureCode.CHECKPOINT_STORAGE_FAILED) from None

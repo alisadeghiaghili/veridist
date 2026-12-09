@@ -105,7 +105,7 @@
     "src/veridist/domain/lifetimes.py": {"statements": 77, "branches": 10},
     "src/veridist/domain/values.py": {"statements": 74, "branches": 8},
     "src/veridist/engine/__init__.py": {"statements": 10, "branches": 0},
-    "src/veridist/engine/checkpoint.py": {"statements": 255, "branches": 68},
+    "src/veridist/engine/checkpoint.py": {"statements": 257, "branches": 70},
     "src/veridist/engine/data_source.py": {"statements": 105, "branches": 46},
     "src/veridist/engine/delivery.py": {"statements": 287, "branches": 102},
     "src/veridist/engine/errors.py": {"statements": 121, "branches": 38},

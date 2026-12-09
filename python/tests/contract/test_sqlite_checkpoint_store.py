@@ -308,6 +308,45 @@ class SQLiteCheckpointStoreContractTests(unittest.TestCase):
             self.assertIs(unmakeable.exception.code, FailureCode.CHECKPOINT_STORAGE_FAILED)
             self.assertEqual(regular.read_text(encoding="utf-8"), "x")
 
+    def test_ckpt_sql04_classifies_an_existing_directory_claim_as_storage_failure(
+        self,
+    ) -> None:
+        # Some kernels and file systems surface the exclusive O_CREAT | O_EXCL
+        # claim over an existing directory as EEXIST instead of a
+        # directory-specific errno (the current ubuntu runners' Azure kernel
+        # does). A directory cannot hold a checkpoint store file, so the typed
+        # failure must stay CHECKPOINT_STORAGE_FAILED whatever the claim's
+        # errno was: CHECKPOINT_ALREADY_EXISTS describes a store that already
+        # exists at the path, and nothing else.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "blocked.sqlite3"
+            path.mkdir()
+            with patch(
+                "veridist.engine.checkpoint.os.open",
+                side_effect=FileExistsError,
+            ):
+                with self.assertRaises(EngineContractError) as blocked:
+                    SQLiteCheckpointStore.create(path, initial_record())
+            self.assertIs(
+                blocked.exception.code, FailureCode.CHECKPOINT_STORAGE_FAILED
+            )
+
+    def test_ckpt_sql04_keeps_already_exists_for_an_existing_file_claim(self) -> None:
+        # The classification guard: an exclusive claim over an existing regular
+        # file is still the already-exists store case, whatever the errno.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "existing.sqlite3"
+            path.write_bytes(b"")
+            with patch(
+                "veridist.engine.checkpoint.os.open",
+                side_effect=FileExistsError,
+            ):
+                with self.assertRaises(EngineContractError) as existing:
+                    SQLiteCheckpointStore.create(path, initial_record())
+            self.assertIs(
+                existing.exception.code, FailureCode.CHECKPOINT_ALREADY_EXISTS
+            )
+
     def test_ckpt_sql04_a_stale_existence_check_cannot_destroy_a_committed_store(self) -> None:
         # create() claims the file exclusively (O_CREAT | O_EXCL) instead of trusting an
         # existence check: a creator whose check ran before another creator's commit gets
