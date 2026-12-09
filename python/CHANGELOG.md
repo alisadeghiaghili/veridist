@@ -8,16 +8,18 @@ Veridist release record.
 
 ### Added
 
-- Right-censored exponential fits at scale: `NumpySource` takes a `status`
-  array (0 = independent right censoring, 1 = exact event), a censored source
-  folds an exact `ExponentialCensoredState` — observation count, total time on
-  test and event count, all exact integer sums — and `fit` returns the
+- Right-censored exponential fits at scale: a source with a status column
+  carries one value per observation (0 = independent right censoring, 1 =
+  exact event) — the `status` array of `NumpySource`, or the `status_column`
+  of `ParquetSource`, `ArrowSource`, `PolarsSource` and `DuckDBSource` — and a
+  censored source folds an exact `ExponentialCensoredState`: observation count,
+  total time on test and event count, all exact integer sums. `fit` returns the
   in-memory censored exponential fit: the same failure codes, uncertainty and
   estimate, with the bit-identical reproducibility of the exact one-pass path.
-  File sources with a status column, left and interval censoring, weights and
-  truncation at scale remain unavailable: a censored source given to another
-  family is refused with the new `CENSORED_FIT_UNAVAILABLE` code before any
-  read, and a status outside `{0, 1}` with the new `STATUS_VALUE_INVALID` code.
+  Left and interval censoring, weights and truncation at scale remain
+  unavailable: a censored source given to another family is refused with the
+  new `CENSORED_FIT_UNAVAILABLE` code before any read, and a status outside
+  `{0, 1}` with the new `STATUS_VALUE_INVALID` code.
 
 ## [2.3.0] - 2026-12-09
 

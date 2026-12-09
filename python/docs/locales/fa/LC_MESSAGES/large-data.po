@@ -66,63 +66,35 @@ msgstr ""
 msgid "Choose a source"
 msgstr "یک منبع انتخاب کنید"
 
-#: 6739d5bb1b04470981124fffb5adadeb docs/source/large-data.md:16
-msgid ""
-"A source names the column it reads when you build it, and is cut into "
-"partitions that can be read independently. The class names are the "
-"constructors:"
-msgstr ""
-"منبع هنگام ساخته‌شدن ستونی را که می‌خواند نام می‌برد و به افرازهایی "
-"(partition) تقسیم می‌شود که می‌توان مستقل از هم خواند. نام کلاس‌ها همان "
-"سازنده‌ها هستند:"
+#: ../wt-slice2/python/docs/source/large-data.md:16
+#: 67fed27ee98148b8aa606b2fc308647a
+msgid "A source names the column it reads when you build it, and is cut into partitions that can be read independently. All five can be censored: `status` on `NumpySource` and `status_column` on the other four name the column — or array — that holds 0 for an independent right censoring and 1 for an exact event. A censored source yields `(times, status)` pairs over the same rows; both columns pass the value policy, a Parquet fingerprint covers the status column, the exponential fit takes the right-censored vertical and every other family is refused with `CENSORED_FIT_UNAVAILABLE` before any read. The class names are the constructors:"
+msgstr "منبع هنگام ساخته‌شدن ستونی را که می‌خواند نام می‌برد و به افرازهایی (partition) تقسیم می‌شود که می‌توان مستقل از هم خواند. هر پنج منبع می‌توانند سانسور شوند: `status` در `NumpySource` و `status_column` در چهار منبع دیگر، ستون — یا آرایه — را نام می‌برند که 0 را برای سانسور راست مستقل و 1 را برای رویداد دقیق نگه می‌دارد. منبع سانسورشده جفت‌های `(times, status)` را روی همان سطرها عرضه می‌کند؛ هر دو ستون از سیاست مقدار عبور می‌کنند، اثر انگشت Parquet ستون وضعیت را هم در بر می‌گیرد، برازش نمایی، vertical سانسور راست را برمی‌دارد و هر خانوادهٔ دیگری پیش از هر خوانش با `CENSORED_FIT_UNAVAILABLE` رد می‌شود. نام کلاس‌ها همان سازنده‌ها هستند:"
 
-#: ../../python/docs/source/large-data.md:18
-#: 3ec31e4dfecc47248d443c1b5ae409ac
-msgid "`NumpySource(values, partition_rows=None, status=None)` reads a one-dimensional numpy array in place. It has one partition, or one per `partition_rows` rows, and every partition has a content fingerprint. With `status` — an array of the same length holding 0 for an independent right censoring and 1 for an exact event — the source is censored: its batches are `(times, status)` pairs, the exponential fit takes the right-censored vertical, and every other family is refused with `CENSORED_FIT_UNAVAILABLE` before any read."
-msgstr "`NumpySource(values, partition_rows=None, status=None)` یک آرایهٔ یک‌بعدی numpy را در همان جا می‌خواند. یک افراز دارد، یا یک افراز به ازای هر `partition_rows` سطر، و هر افراز اثر انگشت محتوایی دارد. با `status` — آرایه‌ای به همان طول که 0 را برای سانسور راست مستقل و 1 را برای رویداد دقیق نگه می‌دارد — منبع سانسورشده است: دسته‌های آن جفت‌های `(times, status)` هستند، برازش نمایی، vertical سانسور راست را برمی‌دارد، و هر خانوادهٔ دیگری پیش از هر خوانش با `CENSORED_FIT_UNAVAILABLE` رد می‌شود."
+#: ../wt-slice2/python/docs/source/large-data.md:18
+#: a1011c44282c4ae5889982eb18f772b5
+msgid "`NumpySource(values, partition_rows=None, status=None)` reads a one-dimensional numpy array in place. It has one partition, or one per `partition_rows` rows, and every partition has a content fingerprint."
+msgstr "`NumpySource(values, partition_rows=None, status=None)` یک آرایهٔ یک‌بعدی numpy را در همان جا می‌خواند. یک افراز دارد، یا یک افراز به ازای هر `partition_rows` سطر، و هر افراز اثر انگشت محتوایی دارد."
 
-#: 817d8c1694e24e95b0f80709e1a0f8e0 docs/source/large-data.md:19
-msgid ""
-"`ParquetSource(paths, column, root=None, content_hash=False)` reads one "
-"column of Parquet files or directories, with one partition per file and "
-"row group. The fingerprint is a metadata fingerprint, or a content "
-"fingerprint with `content_hash=True`."
-msgstr ""
-"`ParquetSource(paths, column, root=None, content_hash=False)` یک ستون از "
-"فایل‌ها یا پوشه‌های Parquet را می‌خواند، با یک افراز برای هر فایل و هر "
-"گروه سطر (row group). اثر انگشت، اثر انگشت فراداده‌ای است، یا با "
-"`content_hash=True` اثر انگشت محتوایی."
+#: ../wt-slice2/python/docs/source/large-data.md:19
+#: f3538f7ba6f74b5ca3c6590a981af250
+msgid "`ParquetSource(paths, column, root=None, content_hash=False, status_column=None)` reads one column of Parquet files or directories, with one partition per file and row group. The fingerprint is a metadata fingerprint, or a content fingerprint with `content_hash=True`."
+msgstr "`ParquetSource(paths, column, root=None, content_hash=False, status_column=None)` یک ستون از فایل‌ها یا پوشه‌های Parquet را می‌خواند، با یک افراز برای هر فایل و هر گروه سطر (row group). اثر انگشت، اثر انگشت فراداده‌ای است، یا با `content_hash=True` اثر انگشت محتوایی."
 
-#: 90979af027d64507a78fbe2311fb7989 docs/source/large-data.md:20
-msgid ""
-"`ArrowSource(data, column)` reads a pyarrow `Table`, `RecordBatch` or "
-"`RecordBatchReader`, or any object that exports `__arrow_c_stream__`. It "
-"has one partition and no fingerprint. A table or a batch can be read "
-"again; a reader or a stream can be read once."
-msgstr ""
-"`ArrowSource(data, column)` یک `Table`، `RecordBatch` یا "
-"`RecordBatchReader` از pyarrow را می‌خواند، یا هر شیئی که "
-"`__arrow_c_stream__` را عرضه می‌کند. یک افراز دارد و اثر انگشت ندارد. "
-"جدول یا دسته را می‌توان دوباره خواند؛ خواننده (reader) یا جریان را فقط یک"
-" بار."
+#: ../wt-slice2/python/docs/source/large-data.md:20
+#: d41dcb5bad06414e843f95e7f5be8d2c
+msgid "`ArrowSource(data, column, status_column=None)` reads a pyarrow `Table`, `RecordBatch` or `RecordBatchReader`, or any object that exports `__arrow_c_stream__`. It has one partition and no fingerprint. A table or a batch can be read again; a reader or a stream can be read once."
+msgstr "`ArrowSource(data, column, status_column=None)` یک `Table`، `RecordBatch` یا `RecordBatchReader` از pyarrow را می‌خواند، یا هر شیئی که `__arrow_c_stream__` را عرضه می‌کند. یک افراز دارد و اثر انگشت ندارد. جدول یا دسته را می‌توان دوباره خواند؛ خواننده (reader) یا جریان را فقط یک بار."
 
-#: 0e6dbe9cc5ed4862bc872c4aef92f9f8 docs/source/large-data.md:21
-msgid ""
-"`PolarsSource(frame, column)` reads a Polars `DataFrame` or `LazyFrame` "
-"with one partition and no fingerprint, running a lazy plan with the "
-"streaming engine of Polars."
-msgstr ""
-"`PolarsSource(frame, column)` یک `DataFrame` یا `LazyFrame` از Polars را "
-"با یک افراز و بدون اثر انگشت می‌خواند و یک طرح تنبل (lazy) را با موتور "
-"جریانی Polars اجرا می‌کند."
+#: ../wt-slice2/python/docs/source/large-data.md:21
+#: b74c366930ec4d85b53fb719ab601e55
+msgid "`PolarsSource(frame, column, status_column=None)` reads a Polars `DataFrame` or `LazyFrame` with one partition and no fingerprint, running a lazy plan with the streaming engine of Polars."
+msgstr "`PolarsSource(frame, column, status_column=None)` یک `DataFrame` یا `LazyFrame` از Polars را با یک افراز و بدون اثر انگشت می‌خواند و یک طرح تنبل (lazy) را با موتور جریانی Polars اجرا می‌کند."
 
-#: 2ccc7785b56548cf8ca98e34ac7c5afc docs/source/large-data.md:22
-msgid ""
-"`DuckDBSource(source, column)` reads a DuckDB relation, or a "
-"`(connection, sql)` pair, with one partition and no fingerprint."
-msgstr ""
-"`DuckDBSource(source, column)` یک رابطهٔ (relation) DuckDB یا یک جفت "
-"`(connection, sql)` را با یک افراز و بدون اثر انگشت می‌خواند."
+#: ../wt-slice2/python/docs/source/large-data.md:22
+#: fcc0af4e58834e9a86d3dd07a92aedbc
+msgid "`DuckDBSource(source, column, status_column=None)` reads a DuckDB relation, or a `(connection, sql)` pair, with one partition and no fingerprint."
+msgstr "`DuckDBSource(source, column, status_column=None)` یک رابطهٔ (relation) DuckDB یا یک جفت `(connection, sql)` را با یک افراز و بدون اثر انگشت می‌خواند."
 
 #: docs/source/large-data.md:24 f7014e4356a643cda2564ca250a147f9
 msgid ""
