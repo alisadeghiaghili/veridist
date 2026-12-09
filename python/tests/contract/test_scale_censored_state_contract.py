@@ -174,7 +174,8 @@ class UpdateTests(unittest.TestCase):
         refused(self, CODES.OBSERVATION_LIMIT_EXCEEDED, lambda: full.merge(one))
         refused(self, CODES.OBSERVATION_LIMIT_EXCEEDED, lambda: one.merge(full))
         self.assertEqual(near.merge(one).count, MAX_OBSERVATION_COUNT)
-        self.assertEqual(near.merge(ExponentialCensoredState.empty()).count, MAX_OBSERVATION_COUNT - 1)
+        merged_empty = near.merge(ExponentialCensoredState.empty())
+        self.assertEqual(merged_empty.count, MAX_OBSERVATION_COUNT - 1)
 
 
 class MergeRefusalTests(unittest.TestCase):
@@ -221,7 +222,11 @@ class SerializationTests(unittest.TestCase):
         )
         data = state.to_bytes()
         refused(self, CODES.STATE_TAG_MISMATCH, lambda: ExponentialState.from_bytes(data))
-        refused(self, CODES.STATE_BYTES_INVALID, lambda: ExponentialCensoredState.from_bytes(data[:-1]))
+        refused(
+            self,
+            CODES.STATE_BYTES_INVALID,
+            lambda: ExponentialCensoredState.from_bytes(data[:-1]),
+        )
         with self.assertRaises(TypeError):
             ExponentialCensoredState.from_bytes("text")  # type: ignore[arg-type]
 
