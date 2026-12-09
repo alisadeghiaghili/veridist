@@ -12,6 +12,13 @@ from typing import Any
 
 SCHEMA_VERSION = 4  # mutation manifest (adds the shard map); evidence has its own schema version
 CRITICAL_MODULES = ("domain", "statistics", "families", "engine", "scale")
+# The five fast layers are mirrored in pyproject.toml
+# (tool.mutmut.pytest_add_cli_args_test_selection), which is what mutmut itself
+# reads.  tests/statistical is deliberately NOT part of the selection: those
+# calibration sweeps take minutes per run and mutmut re-runs the selection for
+# every mutant, which would blow the 90-minute shard budget.  The golden-drift
+# guard inside tests/statistical still runs on every coverage CI run, so the
+# scoring cost stays on the fast layers while the sweeps keep their gate.
 MUTATION_TEST_SELECTION = (
     "tests/contract",
     "tests/reference",
