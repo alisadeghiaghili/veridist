@@ -66,8 +66,9 @@ instance/
 # Scrapy stuff:
 .scrapy
 
-# Sphinx documentation
-docs/_build/
+# Sphinx documentation (unanchored: matches python/docs/_build and any other
+# build output at any depth, including the frozen legacy tree)
+_build/
 docs/_static/
 docs/_templates/
 
@@ -172,4 +173,4 @@ data/processed/
 *.pdf
 !docs/**/*.png
 !docs/**/*.jpg
-!examples/**/*.png
+!legacy/examples/**/*.png
