@@ -24,6 +24,7 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from tests.unit.scale_arrow_fixtures import failing_reader
 from veridist.families.exponential import ExponentialFitSuccess
 from veridist.scale import NumpySource, ProcessExecutor, ThreadExecutor, fit
 from veridist.scale._arrow import ArrowSource, ParquetSource
@@ -144,6 +145,21 @@ class ArrowCensoredSourceTests(_PairAssertions):
         with self.assertRaises(ScaleSourceError) as caught:
             list(source.batches(source.partitions()[0]))
         self.assertIs(caught.exception.code, ScaleSourceErrorCode.NULL_VALUE)
+
+    def test_a_failing_stream_is_unreadable_and_keeps_no_detail(self) -> None:
+        table = pa.table({"x": [1.0, 2.0], "s": [1, 0]})
+        reader = failing_reader(table.schema, table.to_batches())
+        source = ArrowSource(reader, "x", status_column="s")
+        (partition,) = source.partitions()
+        iterator = source.batches(partition)
+        times, statuses = next(iterator)
+        self.assertEqual(times.tolist(), [1.0, 2.0])
+        self.assertEqual(statuses.tolist(), [1.0, 0.0])
+        with self.assertRaises(ScaleSourceError) as context:
+            next(iterator)
+        self.assertIs(context.exception.code, ScaleSourceErrorCode.SOURCE_UNREADABLE)
+        self.assertEqual(str(context.exception), "SOURCE_UNREADABLE")
+        self.assertIsInstance(context.exception.__cause__, pa.ArrowException)
 
     def test_the_golden_fit_matches_the_numpy_fit(self) -> None:
         result = fit(ArrowSource(self.table, "x", status_column="s"), "exponential")
