@@ -1,0 +1,21 @@
+# Diagnostic constraints for the ubuntu/macOS CI failure investigation.
+# DO NOT MERGE as-is: this file exists only to test the dependency-drift
+# hypothesis on the diagnostic branch. It pins every dependency that the test
+# and mutation lanes install without an upper bound to the version that was
+# current at the last green main CI run (2026-10-30, commit e857868):
+#
+#   numpy    2.5.4  (2026-10-10)  -> drifted to 2.5.5 on 2026-11-15
+#   coverage 7.17.0 (2026-10-22)  -> drifted to 7.18.0 on 2026-11-29
+#   PyYAML   6.0.3  (2025-09-25)  -> drifted to 6.0.4 on 2026-11-20
+#   pyarrow  26.0.0 (2026-10-09)  -> drifted to 26.0.1 on 2026-11-03
+#   polars   2.1.0  (2026-10-25)  -> drifted to 2.2.0 on 2026-11-24
+#   duckdb   2.0.0  (2026-10-21)  -> drifted to 2.0.1 on 2026-11-20
+#
+# pytest (9.2.0), pytest-cov (7.1.0), mypy, ruff, Sphinx and sphinx-intl had
+# no releases between 2026-10-30 and 2026-12-09 and are deliberately absent.
+numpy==2.5.4
+coverage==7.17.0
+PyYAML==6.0.3
+pyarrow==26.0.0
+polars==2.1.0
+duckdb==2.0.0
