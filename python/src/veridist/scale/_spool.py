@@ -147,6 +147,14 @@ class ScaleSpoolPolicy:
     allow_system_temp: bool = False
 
     def __post_init__(self) -> None:
+        """Guard the policy: a built-in ``max_bytes`` of at least one, and a location.
+
+        ``TypeError`` for a ``max_bytes`` that is not a built-in integer, an
+        ``allow_system_temp`` that is not a ``bool``, or a ``directory`` that is not a ``str``
+        or path-like of ``str``. ``ValueError`` for a ``max_bytes`` below one, for a missing
+        directory without ``allow_system_temp``, or for a ``directory`` together with
+        ``allow_system_temp`` (the two are alternatives, not a combination).
+        """
         if type(self.max_bytes) is not int:
             raise TypeError("max_bytes must be a built-in integer")
         if self.max_bytes < 1:
@@ -185,6 +193,7 @@ class _Entry:
 
 
 def _refused(code: ScaleSourceErrorCode, hint: str) -> ScaleSourceError:
+    """Build the typed ``ScaleSourceError`` for a spool refusal; no message holds a value."""
     return ScaleSourceError(code, hint)
 
 
@@ -212,6 +221,7 @@ def _open_file(pa: Any, path: str) -> tuple[Any, Any]:
 
 
 def _close(handle: Any) -> None:
+    """Close a spool file handle (the release used by :class:`SpoolReplay`, which owns no list)."""
     handle.close()
 
 
@@ -278,10 +288,12 @@ class SpooledSource:
     __slots__ = ("_source", "_spool")
 
     def __init__(self, spool: Spool, source: Source) -> None:
+        """Pair a spool with the source it reads once; neither is copied or validated here."""
         self._spool = spool
         self._source = source
 
     def partitions(self) -> tuple[Partition, ...]:
+        """The underlying source's partitions, unchanged; the spool adds none."""
         return self._source.partitions()
 
     @property
@@ -311,6 +323,11 @@ class SpooledSource:
     def batches(
         self, partition: Partition, *, max_rows: int = DEFAULT_MAX_ROWS
     ) -> Iterator[Any]:
+        """Read ``partition``: through the underlying source the first time, from the spool after.
+
+        The first read of a partition reads the source and writes the spool; every later read
+        replays the sealed file, verified. ``max_rows`` bounds the rows of one piece.
+        """
         return self._spool.batches(self._source, partition, check_max_rows(max_rows))
 
 
@@ -319,9 +336,40 @@ class Spool:
 
     Creating it needs ``pyarrow`` (``OPTIONAL_DEPENDENCY_MISSING`` otherwise) and a usable
     directory (``SPOOL_UNAVAILABLE`` otherwise); nothing is created in the first case.
+
+    The first read of a partition writes it here and every later read replays it, verified.
+    The example reads one partition twice through a spooled source: the first read fills the
+    spool from the source, the second replays the sealed file.
+
+    Example::
+
+        >>> import tempfile
+        >>> import numpy as np
+        >>> from veridist.scale._sources import NumpySource
+        >>> from veridist.scale._spool import ScaleSpoolPolicy, Spool
+        >>> directory = tempfile.mkdtemp()
+        >>> policy = ScaleSpoolPolicy(max_bytes=1 << 20, directory=directory)
+        >>> source = NumpySource(np.array([1.0, 2.0, 3.0]))
+        >>> partition = source.partitions()[0]
+        >>> with Spool(policy) as spool:
+        ...     wrapped = spool.source(source)
+        ...     first = list(wrapped.batches(partition, max_rows=2))
+        ...     second = list(wrapped.batches(partition, max_rows=2))
+        >>> len(first), len(second)
+        (2, 2)
+        >>> all(a.shape == b.shape for a, b in zip(first, second))
+        True
     """
 
     def __init__(self, policy: ScaleSpoolPolicy) -> None:
+        """Prepare a spool under ``policy`` and make its private directory.
+
+        ``policy`` is a :class:`ScaleSpoolPolicy`; ``TypeError`` for anything else. The
+        private directory ``veridist-spool-*`` is made here (in ``policy``'s base directory),
+        so a failure to make it is :class:`~veridist.scale._errors.ScaleSourceError` with
+        ``SPOOL_UNAVAILABLE``. ``pyarrow`` is imported here (``OPTIONAL_DEPENDENCY_MISSING``
+        when the ``arrow`` extra is absent); nothing is written yet.
+        """
         if not isinstance(policy, ScaleSpoolPolicy):
             raise TypeError("policy must be a ScaleSpoolPolicy")
         pa = pyarrow_module()
@@ -341,6 +389,7 @@ class Spool:
             raise _refused(ScaleSourceErrorCode.SPOOL_UNAVAILABLE, HINT_UNAVAILABLE) from None
 
     def __enter__(self) -> Spool:
+        """Enter the spool's scope; the directory already exists from ``__init__``."""
         return self
 
     def __exit__(
@@ -349,6 +398,12 @@ class Spool:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
+        """Delete the spool directory, whether the fit returned, failed or was interrupted.
+
+        The open handles are closed first, then the whole directory is removed. A failure to
+        delete is raised as ``SPOOL_UNAVAILABLE`` only when nothing else is in flight, so it
+        never replaces the error or the interrupt being handled.
+        """
         failure = self._delete()
         if failure is not None and exc_type is None:
             raise failure
@@ -384,7 +439,13 @@ class Spool:
         return ScaleSpoolProvenance(sum(item.rows for item in partitions), partitions)
 
     def batches(self, source: Source, partition: Partition, max_rows: int) -> Iterator[Any]:
-        """Read ``partition``: through ``source`` into the spool the first time, from it after."""
+        """Read ``partition``: through ``source`` into the spool the first time, from it after.
+
+        A sealed partition is replayed, verified; a partition that has been begun but not yet
+        sealed is refused (``SPOOL_CHANGED``), because its source half would be asked for a
+        second time while the spool holds only part of it. ``ValueError`` for a partition that
+        is not a :class:`~veridist.scale._sources.Partition` (it does not belong to this source).
+        """
 
         if not isinstance(partition, Partition):
             raise ValueError("partition does not belong to this source")
@@ -408,6 +469,16 @@ class Spool:
         self._charged += amount
 
     def _record(self, inner: Iterator[Any], partition: Partition, index: int) -> Iterator[Any]:
+        """Write ``partition``'s batches to a new spool file as they are read, then seal it.
+
+        This is the generator behind the first read of a partition: it yields each batch to
+        the caller as it writes it, charging every batch against the budget before writing
+        (``SPOOL_LIMIT_EXCEEDED`` beyond it), and records the row count, batch count, largest
+        batch and SHA-256 so the file can be verified on replay. The file is created
+        exclusively at mode ``0o600``; a write failure is ``SPOOL_UNAVAILABLE``. The partition
+        is sealed (added to the replay set) only after its last batch, so a read that fails
+        partway leaves the partition unsealed and never replayed.
+        """
         pa = self._pa
         path = os.path.join(self._directory, f"{index:08d}{FILE_SUFFIX}")
         self._charge(FILE_FRAMING_BYTES)
@@ -446,6 +517,7 @@ class Spool:
         )
 
     def _open_reader(self, path: str) -> tuple[Any, Any]:
+        """Open a sealed spool file for reading; the handle is tracked for cleanup."""
         pa = self._pa
         handle = pa.memory_map(path, "r") if MEMORY_MAP else pa.OSFile(path, "rb")
         self._handles.append(handle)
@@ -456,6 +528,7 @@ class Spool:
             raise
 
     def _replay(self, entry: _Entry, max_rows: int) -> Iterator[Any]:
+        """Read a sealed partition back, verified, in pieces of at most ``max_rows`` rows."""
         return _replay_entry(
             self._pa, self._schema, entry, max_rows, self._open_reader, self._release
         )
@@ -505,6 +578,12 @@ class SpoolReplay:
     __slots__ = ("_entries",)
 
     def __init__(self, entries: dict[str, _Entry]) -> None:
+        """Freeze the sealed entries of a spool into a picklable, read-only view.
+
+        ``entries`` maps each partition identifier to its :class:`_Entry` (file location,
+        row count, batch count, largest batch and digest); it is copied by reference, so the
+        view sees exactly the partitions that were sealed when :meth:`Spool.replay` was called.
+        """
         self._entries = entries
 
     def batches(

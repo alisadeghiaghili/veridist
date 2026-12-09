@@ -55,7 +55,11 @@ class ExactStatistic:
 
     @classmethod
     def of(cls, exact: Fraction) -> ExactStatistic:
-        """Round once (nearest, ties to even); a value beyond the finite range is refused."""
+        """Round once (nearest, ties to even); a value beyond the finite range is refused.
+
+        :raises ScaleStateError: with ``TOTAL_NOT_REPRESENTABLE`` when ``exact`` does
+            not fit the finite binary64 range.
+        """
 
         try:
             return cls(exact, float(exact))
@@ -120,16 +124,24 @@ class LognormalStatistics:
 
 
 def _mean(total: Fraction, count: int) -> ExactStatistic | None:
+    """The exact mean ``total / count`` of a non-empty state, ``None`` for an empty one."""
     return ExactStatistic.of(total / count) if count else None
 
 
 def _centered(total: Fraction, total_of_squares: Fraction, count: int) -> ExactStatistic | None:
+    """The exact centered sum of squares ``sum y*y - (sum y)**2 / n`` (never negative).
+
+    ``None`` for an empty state. The squares are the exact ones, so the result is
+    exactly zero when all values are equal, even beyond the binary64 range; the
+    rounded value saturates to an infinity when the exact one does not fit it.
+    """
     if not count:
         return None
     return ExactStatistic.saturating(total_of_squares - total * total / count)
 
 
 def _squares_to_fraction(units: int) -> Fraction:
+    """The exact value of a sum given in units of ``2**-SQUARE_UNITS_EXPONENT``."""
     return Fraction(units, 1 << SQUARE_UNITS_EXPONENT)
 
 
@@ -143,10 +155,26 @@ class ExponentialState(ExactSumsState[ExponentialStatistics]):
 
     @staticmethod
     def _batch_sums(values: Any) -> tuple[int, ...]:
+        """The exact sum of one batch of times (``sum t``), after the support check.
+
+        :raises ScaleStateError: with ``VALUE_OUT_OF_SUPPORT`` for a negative time.
+        """
         require_non_negative(values)
         return (batch_units(values),)
 
     def finalize(self) -> ExponentialStatistics:
+        """The count and the exact total time ``sum t`` with its once-rounded value.
+
+        Example::
+
+            >>> import numpy as np
+            >>> from veridist.scale._one_pass import ExponentialState
+            >>> stats = ExponentialState.empty().update(np.array([1.0, 2.0, 3.0])).finalize()
+            >>> (stats.count, stats.total_time.rounded)
+            (3, 6.0)
+            >>> stats.total_time.exact
+            Fraction(6, 1)
+        """
         return ExponentialStatistics(self.count, ExactStatistic.of(units_to_fraction(self.sums[0])))
 
 
@@ -160,13 +188,32 @@ class NormalState(ExactSumsState[NormalStatistics]):
 
     @classmethod
     def element_bounds(cls) -> tuple[int, ...]:
+        """``MAX_ELEMENT_UNITS`` for ``sum x`` and ``MAX_SQUARE_UNITS`` for ``sum x*x``."""
         return (MAX_ELEMENT_UNITS, MAX_SQUARE_UNITS)
 
     @staticmethod
     def _batch_sums(values: Any) -> tuple[int, ...]:
+        """The exact sums ``sum x`` (units of ``2**-1074``) and ``sum x*x`` (of ``2**-2148``).
+
+        The squares are the exact ones: the true square of every value is summed, not
+        the rounded product, so magnitudes whose square overflows binary64 are fine.
+        """
         return (batch_units(values), squares_units(values))
 
     def finalize(self) -> NormalStatistics:
+        """The count, ``sum x``, ``sum x*x``, the mean and the exact centered sum of squares.
+
+        Example::
+
+            >>> import numpy as np
+            >>> from veridist.scale._one_pass import NormalState
+            >>> stats = NormalState.empty().update(np.array([1.0, 2.0, 3.0])).finalize()
+            >>> (stats.count, stats.mean.rounded, stats.centered_sum_of_squares.exact)
+            (3, 2.0, Fraction(2, 1))
+            >>> equal = NormalState.empty().update(np.array([1e200, 1e200])).finalize()
+            >>> equal.centered_sum_of_squares.exact == 0  # exact beyond the float range
+            True
+        """
         total = units_to_fraction(self.sums[0])
         total_of_squares = _squares_to_fraction(self.sums[1])
         return NormalStatistics(
@@ -188,10 +235,21 @@ class GammaState(ExactSumsState[GammaStatistics]):
 
     @staticmethod
     def _batch_sums(values: Any) -> tuple[int, ...]:
+        """The exact sums ``sum x`` and ``sum log x``, after the positivity check.
+
+        :raises ScaleStateError: with ``VALUE_OUT_OF_SUPPORT`` for a value that is not
+            strictly positive.
+        """
         require_positive(values)
         return (batch_units(values), batch_units(logarithms(values)))
 
     def finalize(self) -> GammaStatistics:
+        """The count, ``sum x``, ``sum log x`` and their means.
+
+        The logarithm is the platform ``numpy.log``: exact in the sums but not
+        correctly rounded per element, so the statistics are bit-identical only
+        within one numeric environment.
+        """
         total = units_to_fraction(self.sums[0])
         total_of_logs = units_to_fraction(self.sums[1])
         return GammaStatistics(
@@ -213,15 +271,24 @@ class LognormalState(ExactSumsState[LognormalStatistics]):
 
     @classmethod
     def element_bounds(cls) -> tuple[int, ...]:
+        """``MAX_ELEMENT_UNITS`` for ``sum log x`` and ``MAX_SQUARE_UNITS`` for its square."""
         return (MAX_ELEMENT_UNITS, MAX_SQUARE_UNITS)
 
     @staticmethod
     def _batch_sums(values: Any) -> tuple[int, ...]:
+        """The exact sums ``sum log x`` and ``sum (log x)**2`` (exact squares).
+
+        :raises ScaleStateError: with ``VALUE_OUT_OF_SUPPORT`` for a value that is not
+            strictly positive.
+        """
         require_positive(values)
         logs = logarithms(values)
         return (batch_units(logs), squares_units(logs))
 
     def finalize(self) -> LognormalStatistics:
+        """The count, ``sum log x``, ``sum (log x)**2``, the mean of ``log x`` and the
+        exact centered sum of squares of ``log x``.
+        """
         total = units_to_fraction(self.sums[0])
         total_of_squares = _squares_to_fraction(self.sums[1])
         return LognormalStatistics(

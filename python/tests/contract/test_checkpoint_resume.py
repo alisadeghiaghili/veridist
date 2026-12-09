@@ -407,6 +407,24 @@ class CheckpointResumeContractTests(unittest.TestCase):
         self.assertIsNone(caught.exception.__cause__)
         self.assertEqual(store.write_count, 0)
 
+    def test_ds09_a_decoder_contract_failure_keeps_its_own_type_and_code(self) -> None:
+        original = EngineContractError(FailureCode.CHECKPOINT_DECODE_FAILED)
+
+        class ContractFailingReducer(IntegerSumReducer):
+            def decode_state(self, state: bytes) -> int:
+                raise original
+
+        store = InMemoryCheckpointStore(checkpoint())
+        with self.assertRaises(EngineContractError) as caught:
+            resume_checkpoint(
+                store=store, expected=expectation(), reducer=ContractFailingReducer()
+            )
+
+        self.assertIs(caught.exception, original)
+        self.assertIs(caught.exception.code, FailureCode.CHECKPOINT_DECODE_FAILED)
+        self.assertNotEqual(caught.exception.code, FailureCode.REDUCER_FAILURE)
+        self.assertEqual(store.write_count, 0)
+
     def test_ds09_missing_private_revision_fails_before_checkpoint_read(self) -> None:
         for revision in (None, " "):
             store = InMemoryCheckpointStore(checkpoint())

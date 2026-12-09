@@ -52,6 +52,18 @@ silently read, and the numbers a fit returns are specified by the reproducibilit
 and not by a format. The ``pool_factory`` field of the executors is a test hook and is not
 part of the contract. The scale engine takes exact observations only: right censoring,
 weights and truncation at scale are not supported.
+
+Example::
+
+    >>> import numpy as np
+    >>> from veridist.scale import NumpySource, fit
+    >>> rng = np.random.default_rng(0)
+    >>> data = rng.exponential(2.0, size=64)
+    >>> result = fit(NumpySource(data), "exponential")
+    >>> result.scale.row_count
+    64
+    >>> type(result.fit).__name__
+    'ExponentialFitSuccess'
 """
 
 from veridist.engine.pass_budget import PassBudgetError

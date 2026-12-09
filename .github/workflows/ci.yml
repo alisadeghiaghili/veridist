@@ -81,16 +81,19 @@ jobs:
 
       - name: Install dependencies
         run: |
+          cd legacy
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
 
       - name: Lint with flake8
         run: |
+          cd legacy
           flake8 distfit_pro --count --select=E9,F63,F7,F82 --show-source --statistics
 
       - name: Test with pytest
         run: |
-          pytest tests/ -v --tb=short -m "not slow" --ignore=tests/test_bootstrap_complete.py --ignore=tests/test_distributions_advanced2.py --ignore=tests/test_distributions_advanced3.py --ignore=tests/test_edge_cases_integration.py --ignore=tests/test_gof_complete.py --ignore=tests/test_visualization_complete.py
+          cd legacy
+          pytest tests/ -v --tb=short -m "not slow"
 
   legacy-gate:
     name: legacy / gate

@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import unittest
 from typing import Any
+from unittest import mock
 
 import numpy as np
 
@@ -165,6 +166,18 @@ class FailureTests(unittest.TestCase):
 
     def test_an_empty_batch_is_empty(self) -> None:
         self.assertEqual(evaluator(FamilyId.NORMAL, mu=0.0, sigma=1.0).evaluate([]), [])
+
+    def test_a_batch_that_settles_fewer_rows_than_it_took_is_a_typed_error(self) -> None:
+        # The guard is an invariant normal input cannot violate, so the short result
+        # is forced by standing in for the finisher that settles the queued rows.
+        ev = evaluator(FamilyId.EXPONENTIAL, rate=1.0)
+        with mock.patch.object(ContributionEvaluator, "_finish", return_value=[]):
+            with self.assertRaisesRegex(
+                RuntimeError, "^every observation must settle to one outcome$"
+            ):
+                ev.evaluate([LeftCensoredLifetime(1.0)])
+        # Without the stand-in the same batch settles, so the guard is not a blanket refusal.
+        self.assertIsInstance(ev.evaluate([LeftCensoredLifetime(1.0)])[0], float)
 
 
 class IndependenceTests(unittest.TestCase):

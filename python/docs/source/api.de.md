@@ -269,6 +269,43 @@ SELECTED lognormal
 
 Das Bestehen der Angemessenheitsprüfung bedeutet, dass eine Familie bei dieser Schwelle nicht verworfen wurde. Es zeigt nicht, dass die Familie das wahre Modell ist, und eine kleine Stichprobe kann ein schlechtes Modell möglicherweise nicht verwerfen. Hier besteht nur die Lognormalfamilie, und ihr AIC liegt etwa 10 Punkte unter dem der nächsten Familie, sodass sie eindeutig gewählt wird; die anderen vier werden verworfen. Der Kalibrierungsnachweis ist nur eine Simulation mit festem Seed auf einem deklarierten Gitter; den genauen Umfang nennen die <a href="../../KNOWN_LIMITS.de.md">bekannten Grenzen</a>.
 
+## Ein Bootstrap-Konfidenzintervall für einen Parameter berechnen
+
+`bootstrap_interval` in `veridist.inference` berechnet ein Bootstrap-Konfidenzintervall nach der Perzentilmethode für einen Parameter der Maximum-Likelihood-Anpassung einer Familie. Die Beobachtungen folgen den Zulassungsregeln von `refit_monte_carlo_gof`: einfache, endliche, exakt beobachtete reelle Zahlen, streng positiv für die Lebensdauerfamilien, beliebige reelle Zahlen für `normal` und `gumbel_right`, und mindestens die Mindestanzahl an Beobachtungen der Familie. Zensierte Beobachtungen lösen `TypeError` aus. `parameter` muss einen der Parameter dieser Anpassung benennen (zum Beispiel `rate` bei der exponentiellen oder `shape` und `scale` bei der Gamma-Verteilung); ein unbekannter Name löst `ValueError` aus. `confidence` legt das Intervallniveau fest und ist standardmäßig 0,95.
+
+Zunächst wird die beobachtete Stichprobe angepasst; schlägt diese Anpassung fehl, benennt `GofFitError` den Fehlercode und es wird kein Intervall berechnet. Jede der `replicates` Wiederholungen zieht dann so viele Beobachtungen wie die Stichprobe hat aus dem angepassten Modell mit Ihrem numpy-Generator, passt die Familie erneut an und registriert den Parameter der erneuten Anpassung. Eine Wiederholung, deren erneute Anpassung scheitert, wird in `failed_replicates` gezählt; sie wird weder wiederholt noch verborgen. Schlagen alle Wiederholungen fehl, wird stattdessen `MonteCarloRefitFailure` ausgelöst; der Code lautet `MONTE_CARLO_REFITS_FAILED` und es bleibt eine `RuntimeError`. Eine Stichprobe mit mehr als `max_observations` Beobachtungen und eine Datenquelle aus `veridist.scale` werden mit `RefitGofRefused` abgelehnt, bevor etwas angepasst wird; das Intervall wird niemals auf einer Teilstichprobe berechnet. Der Aufwand ist die Zahl der Wiederholungen mal dem Aufwand einer Anpassung dieser Größe. Der Generator gehört Ihnen: Das Ergebnis ist für einen gegebenen Seed deterministisch, also ergeben derselbe Seed, dieselbe Stichprobe, dieselbe Familie, derselbe Parameter und dieselben `replicates` dasselbe `BootstrapInterval`.
+
+Das Intervall ist die Perzentilmethode auf dem angeforderten Niveau: Für die Wahrscheinlichkeiten `(1 - confidence) / 2` und `1 - (1 - confidence) / 2` werden die Quantile der Schätzungen aus den erfolgreichen erneuten Anpassungen gebildet, jeweils mit linearer Interpolation zwischen den zwei geordneten Schätzungen, die die Position des jeweiligen Quantils einrahmen. Das ist die Methode `linear` (R-Typ 7), dieselbe Konvention, die numpy standardmäßig anwendet. Das zurückgegebene `BootstrapInterval` enthält die Grenzen `lower` und `upper`, die Anzahlen `requested_replicates`, `successful_replicates` und `failed_replicates` (die zweite und dritte summieren sich zur ersten), `method` (`percentile`) und `rng_policy` (`caller_owned_generator`).
+
+```python
+import numpy as np
+
+from veridist.inference import BootstrapInterval, bootstrap_interval
+
+rng = np.random.default_rng(2024)
+observations = rng.exponential(2.0, 40)
+
+interval = bootstrap_interval(
+    observations=observations,
+    family="exponential",
+    parameter="rate",
+    replicates=199,
+    rng=rng,
+)
+assert isinstance(interval, BootstrapInterval)
+print(f"{interval.lower:.4f} {interval.upper:.4f}")
+print(interval.requested_replicates, interval.successful_replicates, interval.failed_replicates)
+print(interval.method, interval.rng_policy)
+```
+
+```text
+0.3980 0.7235
+199 199 0
+percentile caller_owned_generator
+```
+
+Das Beispiel zieht 40 Beobachtungen aus einer exponentiellen Verteilung mit Skala 2,0 (die wahre Rate ist also 0,5) und bestimmt das Bootstrap-Intervall für diese Rate mit 199 Wiederholungen. Die beiden gedruckten Grenzen sind die 2,5. und 97,5. Perzentile der 199 Rate-Schätzungen aus den erneuten Anpassungen. Das Intervall deckt in diesem Seed zufällig die wahre Rate ab, aber eine Garantie ist das nicht: Das Intervall fasst nur die Unsicherheit dieser 40 Beobachtungen zusammen, und ein anderer Seed ergibt ein anderes Intervall.
+
 ## Fortschritt speichern und eine Berechnung fortsetzen
 
 Für Daten, die Ihr Programm bereits in kleine JSON-Abschnitte aufgeteilt hat, importieren Sie `fit_exponential_checkpointed_chunks` aus dem Paket `veridist`. Die Funktion verarbeitet jeden Abschnitt einzeln und speichert die hinreichenden Statistiken<sup id="fnref-sufficient-statistics"><a href="#fn-sufficient-statistics">19</a></sup>, die zum Fortsetzen der Berechnung nötig sind; sie speichert keine Kopie der ursprünglichen Datenzeilen in der Zustandsdatei.

@@ -22,9 +22,14 @@ from veridist.families import (
 from veridist.families.exponential import ExponentialFitSuccess
 from veridist.families.gamma import GammaFitFailure, GammaFitFailureCode, GammaFitSuccess
 from veridist.families.gumbel import GumbelFitFailure, GumbelFitFailureCode, GumbelFitSuccess
+from veridist.families.lognormal import (
+    LognormalFitFailure,
+    LognormalFitFailureCode,
+)
 from veridist.families.normal import NormalFitFailure, NormalFitFailureCode, NormalFitSuccess
 from veridist.families.registry import FamilyId
 from veridist.families.results import FitFailure
+from veridist.families.weibull import WeibullFitFailure, WeibullFitFailureCode
 from veridist.statistics.lifetime_log_likelihood import (
     reduce_lifetime_log_likelihood_chunks,
     reduce_value_log_likelihood_chunks,
@@ -178,6 +183,18 @@ class DegenerateSampleTests(unittest.TestCase):
                 RightCensoredLifetime,
                 GammaFitFailureCode.DEGENERATE_SAMPLE,
             ),
+            (
+                fit_weibull,
+                ExactLifetime,
+                RightCensoredLifetime,
+                WeibullFitFailureCode.DEGENERATE_SAMPLE,
+            ),
+            (
+                fit_lognormal,
+                ExactLifetime,
+                RightCensoredLifetime,
+                LognormalFitFailureCode.DEGENERATE_SAMPLE,
+            ),
         ]
         for function, exact, censored, code in fits:
             for observations in (
@@ -188,7 +205,14 @@ class DegenerateSampleTests(unittest.TestCase):
                 with self.subTest(fit=function.__name__, n=len(observations)):
                     result = function(observations)
                     self.assertIsInstance(
-                        result, (NormalFitFailure, GumbelFitFailure, GammaFitFailure)
+                        result,
+                        (
+                            NormalFitFailure,
+                            GumbelFitFailure,
+                            GammaFitFailure,
+                            WeibullFitFailure,
+                            LognormalFitFailure,
+                        ),
                     )
                     self.assertIs(result.code, code)  # type: ignore[attr-defined]
                     self.assertFalse(result.converged)  # type: ignore[attr-defined]
@@ -201,6 +225,8 @@ class DegenerateSampleTests(unittest.TestCase):
             (fit_normal, ExactValue, RightCensoredValue),
             (fit_gumbel_right, ExactValue, RightCensoredValue),
             (fit_gamma, ExactLifetime, RightCensoredLifetime),
+            (fit_weibull, ExactLifetime, RightCensoredLifetime),
+            (fit_lognormal, ExactLifetime, RightCensoredLifetime),
         ):
             result = function([exact(2.0), exact(2.0), censored(3.0)])
             with self.subTest(fit=function.__name__):

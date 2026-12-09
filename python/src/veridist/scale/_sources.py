@@ -59,7 +59,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Final, Protocol, TypeVar, runtime_checkable
 
-from veridist.scale._errors import ScaleSourceError, ScaleSourceErrorCode
+from veridist.scale._errors import ScaleSourceError, ScaleSourceErrorCode, ScaleStateError
 from veridist.scale._kernels import numpy_module
 from veridist.scale._state import MergeableState
 
@@ -74,6 +74,8 @@ VALUE_POLICY_VERSION: Final = 1
 refused differently, so that a stored state is never reused across two policies."""
 
 FINGERPRINT_ALGORITHM: Final = "sha256"
+"""The hash algorithm of every fingerprint; a fingerprint is this and 64 hex digits."""
+
 HASH_BLOCK_ROWS: Final = 1 << 16
 """Rows hashed at a time when fingerprinting an array, so no copy of it is made."""
 
@@ -85,8 +87,16 @@ class FingerprintLevel(StrEnum):
     """What a partition fingerprint covers."""
 
     NONE = "none"
+    """No fingerprint: the source cannot be fingerprinted without consuming it, so
+    the partition is not resumable."""
+
     METADATA = "metadata"
+    """What the storage reports about the data without reading it: a replaced or
+    rewritten file is detected, an in-place edit that preserves every reported
+    property is not."""
+
     CONTENT = "content"
+    """The data bytes themselves: any change of the data changes the fingerprint."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +117,14 @@ class Partition:
     fingerprint_level: FingerprintLevel
 
     def __post_init__(self) -> None:
+        """Guard the descriptor: identifiers, counts and the fingerprint's level.
+
+        ``TypeError`` for an ``id`` that is not a string, an ``ordinal`` or ``rows``
+        that is not a built-in integer, or a ``fingerprint_level`` that is not a
+        :class:`FingerprintLevel`; ``ValueError`` for an empty ``id``, a negative
+        ``ordinal`` or ``rows``, a fingerprint on a ``NONE`` level, or a fingerprint
+        that is not ``"sha256:"`` and 64 lowercase hex digits.
+        """
         if type(self.id) is not str or not self.id:
             raise TypeError("id must be a non-empty string")
         if type(self.ordinal) is not int:
@@ -170,14 +188,34 @@ class BatchReader(Protocol):
 
     def batches(
         self, partition: Partition, *, max_rows: int = DEFAULT_MAX_ROWS
-    ) -> Iterator[Any]: ...
+    ) -> Iterator[Any]:
+        """Yield the validated batches of one partition, each at most ``max_rows`` rows.
+
+        :param partition: the partition to read; one of this reader's own.
+        :param max_rows: the largest number of rows of one batch, at least one.
+        :returns: an iterator of one-dimensional C-contiguous float64 arrays in the
+            partition's order; zero-copy views wherever the stored data is already
+            float64, so they may be read-only and must not be modified.
+        :raises ValueError: for a ``max_rows`` that is not a built-in integer of at
+            least one, or a partition that does not belong to this reader.
+        :raises ScaleSourceError: with the value-policy codes when a batch holds a
+            value the policy refuses (see the module documentation).
+        """
+        ...
 
 
 @runtime_checkable
 class Source(BatchReader, Protocol):
     """What every source provides; see the module documentation."""
 
-    def partitions(self) -> tuple[Partition, ...]: ...
+    def partitions(self) -> tuple[Partition, ...]:
+        """The source's partitions in their canonical order.
+
+        :returns: an immutable tuple of :class:`Partition` descriptors, ordered by
+            their ``ordinal``; cheap to obtain and stable across runs for the same
+            stored data.
+        """
+        ...
 
 
 def is_single_use(source: object) -> bool:
@@ -254,6 +292,16 @@ def canonical_digest(*items: object) -> str:
     Each item is ``None``, an ``int`` (not a ``bool``), a ``str``, ``bytes`` or a
     tuple of these. A type tag and a length precede every payload, so two
     different records never encode to the same bytes.
+
+    Example::
+
+        >>> from veridist.scale._sources import canonical_digest
+        >>> canonical_digest(1, "a") == canonical_digest(1, "a")
+        True
+        >>> canonical_digest(1, "a") == canonical_digest("1", "a")  # typed record
+        False
+        >>> canonical_digest(1, "a").startswith("sha256:")
+        True
     """
 
     digest = hashlib.new(FINGERPRINT_ALGORITHM)
@@ -327,6 +375,20 @@ class NumpySource:
     __slots__ = ("_partition_rows", "_values")
 
     def __init__(self, values: object, *, partition_rows: int | None = None) -> None:
+        """A source over a one-dimensional array, read in place and never copied.
+
+        :param values: the array; a plain ``numpy.ndarray`` (a masked array is
+            refused), one-dimensional, of dtype float64, float32 or an integer type.
+        :param partition_rows: when given (a built-in integer of at least one), the
+            array is cut into consecutive row ranges of that many rows (the last may
+            be shorter); without it there is one partition.
+        :raises TypeError: unless ``values`` is a plain ``numpy.ndarray``, or for a
+            ``partition_rows`` that is not a built-in integer or ``None``.
+        :raises ValueError: unless ``values`` is one-dimensional, or for a
+            ``partition_rows`` below one.
+        :raises ScaleSourceError: with ``UNSUPPORTED_DTYPE`` for a dtype the value
+            policy does not accept.
+        """
         np = numpy_module()
         if not isinstance(values, np.ndarray) or isinstance(values, np.ma.MaskedArray):
             raise TypeError("values must be a numpy.ndarray")
@@ -345,6 +407,7 @@ class NumpySource:
 
     @staticmethod
     def _content_digest(values: Any) -> str:
+        """The SHA-256 of the array's bytes, hashed in bounded blocks (no copy)."""
         np = numpy_module()
         digest = hashlib.new(FINGERPRINT_ALGORITHM)
         for start in range(0, int(values.shape[0]), HASH_BLOCK_ROWS):
@@ -359,7 +422,19 @@ class NumpySource:
         return max(1, -(-int(self._values.shape[0]) // step))
 
     def partitions(self) -> tuple[Partition, ...]:
-        """The partitions, each with a content fingerprint: one, or one per row range."""
+        """The partitions, each with a content fingerprint: one, or one per row range.
+
+        Example::
+
+            >>> import numpy as np
+            >>> from veridist.scale._sources import NumpySource
+            >>> source = NumpySource(np.array([1.0, 2.0, 3.0]))
+            >>> partition = source.partitions()[0]
+            >>> (partition.id, partition.rows, partition.fingerprint_level.value)
+            ('array', 3, 'content')
+            >>> partition.resumable
+            True
+        """
 
         values = self._values
         step = self._partition_rows
@@ -425,6 +500,7 @@ class NumpySource:
         return start, min(start + step, total)
 
     def _read(self, rows: tuple[int, int], max_rows: int) -> Iterator[Any]:
+        """Yield the validated float64 batches of the row range ``[first, end)``."""
         values = self._values
         first, end = rows
         for start in range(first, end, max_rows):
@@ -440,12 +516,26 @@ def fold_partition(
     state_type: type[StateT],
     *,
     max_rows: int = DEFAULT_MAX_ROWS,
+    rows_read: list[int] | None = None,
 ) -> StateT:
-    """The state of one partition: ``state_type.empty()`` updated with every batch of it."""
+    """The state of one partition: ``state_type.empty()`` updated with every batch of it.
+
+    ``rows_read`` is an optional one-element list sink: when it is given, the number of
+    rows the source yielded before a state refusal is added to it, so a caller that
+    cannot read the source again can still report how far the fold got. As always, a
+    refused batch raises and no partial state is returned.
+    """
 
     state = state_type.empty()
-    for batch in source.batches(partition, max_rows=max_rows):
-        state = state.update(batch)
+    rows = 0
+    try:
+        for batch in source.batches(partition, max_rows=max_rows):
+            rows += int(batch.shape[0])
+            state = state.update(batch)
+    except ScaleStateError:
+        if rows_read is not None:
+            rows_read[0] += rows
+        raise
     return state
 
 
@@ -458,6 +548,18 @@ def fold(
     every ``max_rows``, every partition layout and every source of the same
     values. A refused batch raises and nothing is returned, so no partial state
     ever escapes.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale._one_pass import ExponentialState
+        >>> from veridist.scale._sources import NumpySource, fold
+        >>> source = NumpySource(np.array([1.0, 2.0, 3.0]))
+        >>> split = NumpySource(np.array([1.0, 2.0, 3.0]), partition_rows=2)
+        >>> fold(source, ExponentialState).finalize().count
+        3
+        >>> fold(split, ExponentialState) == fold(source, ExponentialState)  # layout-free
+        True
     """
 
     check_max_rows(max_rows)

@@ -122,16 +122,28 @@ def _storage_failed(error: Exception | None = None) -> ScaleCheckpointError:
 
 
 def _digest(data: bytes) -> str:
+    """The SHA-256 of ``data`` in hexadecimal; the digest a state or merged state is stored with."""
     return sha256(data).hexdigest()
 
 
 def _encode_components(components: Sequence[tuple[str, str]]) -> str:
+    """Encode named job components as one string, separated by ``0x1e`` (name and value by
+    ``0x1f``).
+
+    The encoding is canonical: the same components in the same order give the same string,
+    and the string is what the job row's checksum is over.
+    """
     return _PAIR_SEPARATOR.join(
         f"{name}{_COMPONENT_SEPARATOR}{value}" for name, value in components
     )
 
 
 def _decode_components(text: str) -> tuple[tuple[str, str], ...]:
+    """Decode the component string :func:`_encode_components` wrote.
+
+    ``ScaleCheckpointError`` with ``STORE_DECODE_FAILED`` for a pair without its separator
+    (a row that was altered or written by another format).
+    """
     pairs: list[tuple[str, str]] = []
     for item in text.split(_PAIR_SEPARATOR) if text else ():
         name, separator, value = item.partition(_COMPONENT_SEPARATOR)
@@ -143,7 +155,12 @@ def _decode_components(text: str) -> tuple[tuple[str, str], ...]:
 
 @dataclass(frozen=True, slots=True)
 class ManifestEntry:
-    """One partition of the job: its identifier, fingerprint and fingerprint level."""
+    """One partition of the job: its identifier, fingerprint and fingerprint level.
+
+    The fingerprint is what a later run is checked against: a partition whose fingerprint
+    changed is re-read, one whose fingerprint matches keeps its committed state. The level
+    names how the fingerprint was computed (the source's own vocabulary).
+    """
 
     partition_id: str
     fingerprint: str
@@ -152,7 +169,12 @@ class ManifestEntry:
 
 @dataclass(frozen=True, slots=True)
 class StoredJob:
-    """The job a store holds: its digest, named components and partition manifest."""
+    """The job a store holds: its digest, named components and partition manifest.
+
+    ``digest`` is the job's identity digest, compared exactly on every later use;
+    ``components`` are the named components it was computed from (in the order they were
+    written); ``manifest`` is the partitions the job covers, ordered by identifier.
+    """
 
     digest: str
     components: tuple[tuple[str, str], ...]
@@ -161,7 +183,12 @@ class StoredJob:
 
 @dataclass(frozen=True, slots=True)
 class StoredState:
-    """A committed partition state and the fingerprint it was computed from."""
+    """A committed partition state and the fingerprint it was computed from.
+
+    ``data`` is the canonical state bytes exactly as they were committed (verified against
+    their SHA-256 on every read); ``fingerprint`` and ``level`` are the manifest entry the
+    state was computed from.
+    """
 
     fingerprint: str
     level: str
@@ -170,7 +197,12 @@ class StoredState:
 
 @dataclass(frozen=True, slots=True)
 class LedgerEntry:
-    """A completed pass: the digest of its parameters, their record and the merged state."""
+    """A completed pass: the digest of its parameters, their record and the merged state.
+
+    ``pass_key`` is the SHA-256 of ``descriptor`` (verified on every read); ``descriptor``
+    is the canonical record of what the pass folded and at which parameters; ``data`` is
+    the canonical bytes of the merged state, verified against their SHA-256.
+    """
 
     pass_key: str
     descriptor: str
@@ -178,27 +210,36 @@ class LedgerEntry:
 
 
 def _row_checksum(kind: str, *fields: object) -> str:
+    """The checksum of one row: a canonical digest over its kind and its fields.
+
+    Every row carries one, verified on every read, so an altered row is a typed
+    ``STORE_DIGEST_MISMATCH`` and never a value that is used.
+    """
     return canonical_digest("veridist.scale.partition_store", kind, *fields)
 
 
 def _text(value: object) -> str:
+    """A row field that must be a built-in ``str``; ``STORE_DECODE_FAILED`` otherwise."""
     if type(value) is not str:
         raise ScaleCheckpointError(ScaleCheckpointErrorCode.STORE_DECODE_FAILED)
     return value
 
 
 def _blob(value: object) -> bytes:
+    """A row field that must be ``bytes``; ``STORE_DECODE_FAILED`` otherwise."""
     if type(value) is not bytes:
         raise ScaleCheckpointError(ScaleCheckpointErrorCode.STORE_DECODE_FAILED)
     return value
 
 
 def _verified(expected: str, actual: str) -> None:
+    """Require two digests to match; ``STORE_DIGEST_MISMATCH`` when they do not."""
     if expected != actual:
         raise ScaleCheckpointError(ScaleCheckpointErrorCode.STORE_DIGEST_MISMATCH)
 
 
 def _manifest_entry(row: tuple[object, ...]) -> ManifestEntry:
+    """Build a :class:`ManifestEntry` from a manifest row, after verifying its checksum."""
     entry = ManifestEntry(_text(row[0]), _text(row[1]), _text(row[2]))
     _verified(
         _text(row[3]),
@@ -213,6 +254,24 @@ class SQLitePartitionStore:
     Scoped to local filesystems and a single host, like the checkpoint store of ADR-0023;
     it is not an encryption, authentication, network-filesystem or distributed-store API.
     The parent process of a fit is its only writer.
+
+    Example::
+
+        >>> import os, shutil, tempfile
+        >>> from veridist.scale._partition_store import ManifestEntry, SQLitePartitionStore
+        >>> directory = tempfile.mkdtemp()
+        >>> store = SQLitePartitionStore(os.path.join(directory, "job.db"))
+        >>> entry = ManifestEntry("p0", "fp", "full")
+        >>> store.create_job("abc", (("family", "exp"),), (entry,))
+        >>> store.read_job().digest
+        'abc'
+        >>> store.commit_partition(0, "k", "p0", "fp", "full", b"s")
+        True
+        >>> len(store.read_pass(0, "k"))
+        1
+        >>> store.commit_partition(0, "k", "p0", "fp", "full", b"s")
+        False
+        >>> shutil.rmtree(directory)
     """
 
     __slots__ = ("_path", "_timeout")
@@ -220,6 +279,14 @@ class SQLitePartitionStore:
     def __init__(
         self, path: str | os.PathLike[str], *, timeout: float = DEFAULT_TIMEOUT_SECONDS
     ) -> None:
+        """Name the local database file of one job; nothing is created or opened here.
+
+        ``path`` is the database location (kept out of every error and record); ``timeout``
+        is how long a connection waits for a lock, a positive number of seconds.
+        ``ValueError`` for a ``timeout`` that is not a positive number (a ``bool`` is not a
+        number here). The file itself is created by :meth:`create_job`, never by this.
+        """
+
         if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0:
             raise ValueError("timeout must be positive")
         self._path = Path(path)
@@ -233,14 +300,27 @@ class SQLitePartitionStore:
 
     @contextmanager
     def _opened(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
-        """One short-lived connection, always closed; durability is requested for writes."""
+        """One short-lived connection, always closed; durability is requested for writes.
+
+        Read paths open ``mode=rw``: a database that the existence check has since
+        lost is refused instead of being created empty behind the reader's back.
+        Write paths keep the plain open, because creation depends on it.
+        """
 
         connection: sqlite3.Connection | None = None
         try:
             try:
-                connection = sqlite3.connect(
-                    self._path, timeout=self._timeout, isolation_level=None
-                )
+                if write:
+                    connection = sqlite3.connect(
+                        self._path, timeout=self._timeout, isolation_level=None
+                    )
+                else:
+                    connection = sqlite3.connect(
+                        self._path.absolute().as_uri() + "?mode=rw",
+                        timeout=self._timeout,
+                        isolation_level=None,
+                        uri=True,
+                    )
             except OSError:
                 raise _storage_failed() from None
             if write:
@@ -286,6 +366,7 @@ class SQLitePartitionStore:
 
     @staticmethod
     def _tables(connection: sqlite3.Connection) -> frozenset[str]:
+        """The names of the tables the database holds (empty for one that holds nothing)."""
         rows = connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         return frozenset(str(row[0]) for row in rows)
 
@@ -348,6 +429,7 @@ class SQLitePartitionStore:
 
     @staticmethod
     def _rollback(connection: sqlite3.Connection) -> None:
+        """Roll the open transaction back; a failure to do so is ignored (the work stands)."""
         try:
             connection.execute("ROLLBACK")
         except sqlite3.Error:
@@ -355,6 +437,7 @@ class SQLitePartitionStore:
 
     @staticmethod
     def _applied(confirm: Callable[[], bool]) -> bool:
+        """Whether ``confirm`` says the transaction was applied; a refusal counts as no."""
         try:
             return confirm()
         except ScaleCheckpointError:
@@ -401,15 +484,29 @@ class SQLitePartitionStore:
         """Create the database (if needed) and write the job with its manifest, atomically.
 
         ``JOB_EXISTS`` when it already holds a job and ``STORE_FORMAT_UNSUPPORTED`` when it
-        holds anything else; a failed creation leaves no file that this call made.
+        holds anything else; a failed creation leaves no file that this call made. A file
+        that holds content this call did not write — a job committed by the winning creator
+        of the same race, or a foreign store — is refused and never removed.
         """
 
         text = _encode_components(components)
         entries = tuple(manifest)
         created = not self._exists()
+        holds_foreign = False
 
         def work(connection: sqlite3.Connection) -> None:
+            """Create the schema and write the job row and its manifest, or refuse.
+
+            A file that already holds tables is not this call's to write: ``JOB_EXISTS``
+            when it holds this format, ``STORE_FORMAT_UNSUPPORTED`` otherwise, and the
+            file is left alone (``holds_foreign`` tells the caller not to discard it).
+            """
+            nonlocal holds_foreign
             if self._tables(connection):
+                # The tables belong to content this call did not write; whatever the
+                # stale existence check above believed, this file is not this call's to
+                # discard when the refusal below is raised.
+                holds_foreign = True
                 held = self._require_format(connection)
                 raise ScaleCheckpointError(
                     ScaleCheckpointErrorCode.JOB_EXISTS
@@ -430,6 +527,7 @@ class SQLitePartitionStore:
             self._insert_manifest(connection, entries)
 
         def confirm() -> bool:
+            """Whether a read-back finds exactly the job and manifest this call wrote."""
             stored = self.read_job()
             return (
                 stored is not None
@@ -444,12 +542,13 @@ class SQLitePartitionStore:
                 raise _storage_failed() from None
             self._transact(work, confirm, existing=False)
         except BaseException:
-            if created:
+            if created and not holds_foreign:
                 self._discard()
             raise
 
     @staticmethod
     def _insert_manifest(connection: sqlite3.Connection, entries: Sequence[ManifestEntry]) -> None:
+        """Write every manifest entry, each with its row checksum, in one statement batch."""
         connection.executemany(
             "INSERT INTO manifest VALUES (?, ?, ?, ?)",
             [
@@ -482,6 +581,7 @@ class SQLitePartitionStore:
         added, removed, replaced = tuple(add), tuple(remove), tuple(replace)
 
         def work(connection: sqlite3.Connection) -> None:
+            """Apply the manifest change and delete every state and pass it makes stale."""
             if reset:
                 connection.execute("DELETE FROM partition_state")
             connection.execute("DELETE FROM pass_ledger")
@@ -499,6 +599,7 @@ class SQLitePartitionStore:
             self._insert_manifest(connection, (*added, *replaced))
 
         def confirm() -> bool:
+            """Whether a read-back finds every added or replaced entry in the manifest."""
             stored = self.read_job()
             return stored is not None and all(
                 entry in stored.manifest for entry in (*added, *replaced)
@@ -558,6 +659,7 @@ class SQLitePartitionStore:
         state_digest = _digest(data)
 
         def held(connection: sqlite3.Connection) -> str | None:
+            """The SHA-256 of the state already committed at this key, or ``None``."""
             row = connection.execute(
                 "SELECT state_sha256 FROM partition_state "
                 "WHERE pass_index = ? AND pass_key = ? AND partition_id = ?",
@@ -566,6 +668,7 @@ class SQLitePartitionStore:
             return None if row is None else str(row[0])
 
         def work(connection: sqlite3.Connection) -> bool:
+            """Write the state, or report it already applied; a different digest conflicts."""
             present = held(connection)
             if present is not None:
                 if present != state_digest:
@@ -595,6 +698,7 @@ class SQLitePartitionStore:
             return True
 
         def confirm() -> bool:
+            """Whether a read-back finds this partition's state with the same bytes."""
             found = self.read_pass(pass_index, pass_key).get(partition_id)
             return found is not None and _digest(found.data) == state_digest
 
@@ -603,7 +707,13 @@ class SQLitePartitionStore:
     # ------------------------------------------------------------------- the ledger
 
     def read_ledger(self) -> dict[int, LedgerEntry]:
-        """The completed passes by index, each verified: its row and the merged state's digest."""
+        """The completed passes by index, each verified: its row and the merged state's digest.
+
+        Every row is verified before any is returned: the SHA-256 of the merged state, that
+        ``pass_key`` is the digest of the descriptor, and the row checksum.
+        ``STORE_DIGEST_MISMATCH``, ``STORE_DECODE_FAILED``, ``STORE_FORMAT_UNSUPPORTED`` or
+        ``STORE_STORAGE_FAILED`` for anything that is not a sound ledger.
+        """
 
         if not self._exists():
             return {}
@@ -646,6 +756,7 @@ class SQLitePartitionStore:
         merged_digest = _digest(data)
 
         def work(connection: sqlite3.Connection) -> bool:
+            """Write the ledger row (and prune earlier states), or report it applied."""
             row = connection.execute(
                 "SELECT pass_key, merged_sha256 FROM pass_ledger WHERE pass_index = ?",
                 (pass_index,),
@@ -672,6 +783,7 @@ class SQLitePartitionStore:
             return True
 
         def confirm() -> bool:
+            """Whether a read-back finds this pass in the ledger with the same bytes."""
             found = self.read_ledger().get(pass_index)
             return found is not None and _digest(found.data) == merged_digest
 

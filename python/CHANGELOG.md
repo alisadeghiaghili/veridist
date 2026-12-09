@@ -46,6 +46,23 @@ Veridist release record.
   observation types or the column constructors. The fits refuse the new
   observation types and any window with the new code
   `DATA_KIND_FIT_UNAVAILABLE`, until fitting for them is available.
+- `veridist.inference.bootstrap_interval`: a percentile bootstrap confidence
+  interval for one parameter of one family's maximum-likelihood fit.
+  Replicates draw from the fitted model with the caller-owned generator, failed
+  refits are counted and never hidden, and the interval takes the
+  `(1 - confidence)/2` and `1 - (1 - confidence)/2` quantiles of the successful
+  refit estimates with linear interpolation (R type 7). `BootstrapInterval` is
+  now produced by this function and revalidates its own fields on construction.
+- The design and decision records are published again, under the repository's
+  `engineering-docs/` directory: ADR-0001 to ADR-0023 with their status
+  index, the conventions document, the 2026-08-20 decision register, the
+  competitive-coverage strategy and evidence policy, the historical
+  SCALE-CSV-EXP-01 snapshot, the legacy-salvage ledger contract, and the v1
+  planning and readiness documents. Version 2.0.0 removed them from the
+  repository; the restored records are unchanged except for path references
+  updated to the new layout and orientation notes on the two records whose
+  referenced data or artifacts moved or were superseded later. User-facing
+  documentation is unchanged.
 
 ### Changed
 
@@ -54,6 +71,64 @@ Veridist release record.
   `RightCensoredValue` take 16 bytes more each in memory. The CSV adapter,
   which measures the retained size of its chunks, therefore needs a slightly
   larger `chunk_bytes` for the smallest chunks.
+- The top-level package docstring now names the `veridist.inference` and
+  `veridist.scale` submodules and what each provides; inference names are
+  imported from `veridist.inference` as before.
+
+### Fixed
+
+- A refit Monte Carlo run in which every replicate failed now raises the typed
+  `MonteCarloRefitFailure` (code `"MONTE_CARLO_REFITS_FAILED"`, a
+  `VeridistError` and still a `RuntimeError`) instead of a bare `RuntimeError`.
+- The DuckDB source's `(connection, sql)` pair now requires exactly one
+  statement, and that statement must be a query that returns rows.
+  `connection.sql` runs every statement of the string, so a string like
+  `CREATE TABLE t ...; SELECT * FROM t` previously passed the guard and changed
+  the database before the query ran; such strings are now refused with the same
+  `ValueError` as before, before any statement runs, and a refused string never
+  changes the database.
+- `ContributionEvaluator.evaluate` and `PassEngine.run` raise typed errors
+  (`RuntimeError` and `TypeError`) where they used `assert`, so these
+  correctness guards hold under `python -O` instead of vanishing.
+- `fit_lognormal` now reports identical-value samples (every exact time tied,
+  with no censoring time beyond it, so the likelihood is unbounded) as the new
+  `LognormalFitFailureCode.DEGENERATE_SAMPLE`, exactly as `fit_weibull`,
+  `fit_gamma`, `fit_normal` and `fit_gumbel_right` already did. Previously the
+  uncensored case fell through the closed form to `OPTIMIZER_EXHAUSTED` and a
+  censored case drifted to `BOUNDARY_SOLUTION`. Non-degenerate fits are
+  unchanged.
+- The scale engine's lognormal state fit now reports identical-value samples
+  as `LognormalFitFailureCode.DEGENERATE_SAMPLE`, the code the in-memory
+  `fit_lognormal` reports and that the scale engine's normal and gamma state
+  fits already reported; previously it reported `OPTIMIZER_EXHAUSTED`. The
+  state holds only the logarithms, so two distinct values whose logarithms
+  round to one double are also `DEGENERATE_SAMPLE` at scale, where the
+  in-memory fit reports `OPTIMIZER_EXHAUSTED`. Non-degenerate fits are
+  unchanged.
+- `fit_weibull` validates `fixed_shape` before optimizing: a value that is not
+  a real number raises `TypeError`, and a real value that is not finite and
+  positive raises `ValueError`, instead of being converted into the statistical
+  `OPTIMIZER_EXHAUSTED` failure. `fixed_shape=None` (the default) still
+  estimates the shape, and genuine numerical failures, for example a huge fixed
+  shape whose likelihood overflows, still report `OPTIMIZER_EXHAUSTED`.
+- A typed veridist failure raised by a reducer or sink itself (for example an
+  `EngineContractError` from `reduce` or `decode_state`) now propagates with
+  its original type and code instead of being relabelled `REDUCER_FAILURE` /
+  `SINK_FAILURE`; non-typed errors keep wrapping as before.
+- `veridist.scale`: `enclose` refuses a non-positive row count with
+  `ValueError` instead of raising `ZeroDivisionError`.
+- `veridist.families`: a profile interval — parameter or derived quantity —
+  whose maximum log-likelihood cannot be evaluated at the fitted parameters
+  reports an unbounded interval (both `*_unbounded` flags set) instead of
+  surfacing a raw `OverflowError`.
+- The Parquet content fingerprint (`content_hash=True`) now refuses a file
+  that yields fewer bytes than its metadata claims with `ScaleSourceError`
+  `SOURCE_UNREADABLE`, instead of silently hashing a truncated read.
+- The SQLite checkpoint and partition-state store read paths open with
+  `mode=rw`: a database removed between the existence check and the open is
+  reported missing (`CHECKPOINT_NOT_FOUND`; `STORE_STORAGE_FAILED` for the
+  partition store) and the read no longer leaves an empty database file
+  behind. Write and create paths are unchanged.
 
 ## [2.2.1] - 2026-10-25
 

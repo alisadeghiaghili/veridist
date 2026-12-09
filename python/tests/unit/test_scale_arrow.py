@@ -2,16 +2,27 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
+import tempfile
 import unittest
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.parquet as pq
 
-from tests.unit.scale_arrow_fixtures import StreamExporter, failing_reader, float_column
-from veridist.scale._arrow import ArrowSource, arrow_float64
+from tests.unit.scale_arrow_fixtures import (
+    StreamExporter,
+    failing_reader,
+    float_column,
+    write_parquet,
+)
+from veridist.scale import _arrow
+from veridist.scale._arrow import ArrowSource, ParquetSource, arrow_float64
 from veridist.scale._errors import ScaleSourceError, ScaleSourceErrorCode
 from veridist.scale._one_pass import ExponentialState, NormalState
 from veridist.scale._sources import DEFAULT_MAX_ROWS, FingerprintLevel, NumpySource, Partition, fold
@@ -364,6 +375,87 @@ class ArrowSourceFailureTests(unittest.TestCase):
                 with self.subTest(kind=name, max_rows=max_rows):
                     state = fold(ArrowSource(make(), "x"), NormalState, max_rows=max_rows)
                     self.assertEqual(state.to_bytes(), reference)
+
+
+class ContentDigestTests(unittest.TestCase):
+    """The Parquet content digest refuses a read that returns less than its block."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = write_parquet(
+            Path(directory.name) / "a.parquet", {"x": np.arange(6.0)}, row_group_size=3
+        )
+        with pq.ParquetFile(self.path) as parquet:
+            self.chunks = _arrow._projected_chunks(parquet.metadata.row_group(0), "x")
+
+    def expected_digest(self) -> str:
+        """The SHA-256 of the chunk bytes, taken straight from the file's own bytes."""
+        data = self.path.read_bytes()
+        digest = hashlib.sha256()
+        for chunk in self.chunks:
+            start = (
+                chunk.dictionary_page_offset
+                if chunk.has_dictionary_page
+                else chunk.data_page_offset
+            )
+            digest.update(data[start : start + chunk.total_compressed_size])
+        return digest.hexdigest()
+
+    def truncating_open(self, drop: int | None) -> Callable[..., Any]:
+        """An ``open`` whose streams return ``drop`` fewer bytes than asked for (``None``: EOF)."""
+        real_open = Path.open
+
+        class TruncatingStream:
+            def __init__(self, stream: Any, drop: int | None) -> None:
+                self._stream = stream
+                self._drop = drop
+
+            def __enter__(self) -> TruncatingStream:
+                self._stream.__enter__()
+                return self
+
+            def __exit__(self, *exc_info: Any) -> None:
+                self._stream.__exit__(*exc_info)
+
+            def seek(self, offset: int) -> int:
+                return int(self._stream.seek(offset))
+
+            def read(self, count: int) -> bytes:
+                if self._drop is None:
+                    return b""
+                return self._stream.read(count - self._drop)
+
+        def short_open(self: Path, *arguments: Any, **options: Any) -> Any:
+            return TruncatingStream(real_open(self, *arguments, **options), drop)
+
+        return short_open
+
+    def test_a_complete_read_hashes_the_chunk_bytes(self) -> None:
+        self.assertEqual(_arrow._content_digest(self.path, self.chunks), self.expected_digest())
+
+    def test_a_short_read_is_refused_and_never_hashed(self) -> None:
+        for drop in (1, None):  # one byte short on every block, and a hard EOF
+            with self.subTest(drop=drop):
+                with (
+                    mock.patch.object(Path, "open", self.truncating_open(drop)),
+                    self.assertRaises(ScaleSourceError) as context,
+                ):
+                    _arrow._content_digest(self.path, self.chunks)
+                self.assertIs(context.exception.code, CODES.SOURCE_UNREADABLE)
+                self.assertEqual(str(context.exception), "SOURCE_UNREADABLE")
+
+    def test_a_truncated_file_is_refused_through_partitions(self) -> None:
+        # The typed refusal reaches the caller of partitions() unchanged: no
+        # partition is returned with a digest of partial bytes.
+        source = ParquetSource(self.path, "x", content_hash=True)
+        with (
+            mock.patch.object(Path, "open", self.truncating_open(None)),
+            self.assertRaises(ScaleSourceError) as context,
+        ):
+            source.partitions()
+        self.assertIs(context.exception.code, CODES.SOURCE_UNREADABLE)
+        self.assertEqual(str(context.exception), "SOURCE_UNREADABLE")
 
 
 if __name__ == "__main__":

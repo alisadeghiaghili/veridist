@@ -63,7 +63,10 @@ from veridist.statistics.log_density import (
 
 
 def _numpy() -> Any:
-    """numpy, imported on first use so that importing the package loads no array library."""
+    """numpy, imported on first use so that importing the package loads no array library.
+
+    :returns: the numpy module.
+    """
 
     return import_module("numpy")
 
@@ -94,7 +97,27 @@ _Outcome = float | LogDensityErrorCode
 
 
 def is_new_data(observation: Any) -> bool:
-    """Whether ``observation`` is of a kind, or carries a window, that earlier releases lacked."""
+    """Whether ``observation`` is of a kind, or carries a window, that earlier releases lacked.
+
+    The legacy types (exact and right-censored lifetime and value rows) without
+    a truncation window keep the evaluators of the earlier releases; anything
+    else — a left- or interval-censored row, or any row with a truncation
+    window — marks the data as new, which is what makes the reducers record a
+    coarsening assumption.
+
+    :param observation: any object; anything goes, an unknown type is simply
+        new data.
+    :returns: ``True`` for new data, ``False`` for a legacy untruncated row.
+
+    Example::
+
+        >>> from veridist.domain.lifetimes import ExactLifetime, LeftCensoredLifetime
+        >>> from veridist.statistics._log_contributions import is_new_data
+        >>> is_new_data(ExactLifetime(1.0))
+        False
+        >>> is_new_data(LeftCensoredLifetime(1.0))
+        True
+    """
 
     return (
         type(observation) not in LEGACY_TYPES
@@ -138,6 +161,8 @@ class _Pending:
         window: tuple[float, float] | None,
         density: float | None = None,
     ) -> None:
+        """Store the row's classification; the slots carry nothing else."""
+
         self.index = index
         self.kind = kind
         self.point = point
@@ -160,6 +185,15 @@ class ContributionEvaluator:
         parameters: Mapping[str, float],
         legacy_survival: Callable[[FamilyId, Mapping[str, float], float], LogDensityResult],
     ) -> None:
+        """Bind one family at fixed, validated parameters for repeated evaluation.
+
+        :param family: the family being evaluated.
+        :param parameters: registry-validated canonical parameters.
+        :param legacy_survival: the scalar log-survival evaluator of the earlier
+            releases, used for right-censored rows without a window; it returns
+            a :class:`~veridist.statistics.log_density.LogDensityResult`.
+        """
+
         self.family = family
         self.parameters = parameters
         self.legacy_survival = legacy_survival
@@ -167,7 +201,12 @@ class ContributionEvaluator:
         self._kernel: Any = None
 
     def kernel(self) -> Any:
-        """The kernel of the family at the parameters, built on first use."""
+        """The kernel of the family at the parameters, built on first use.
+
+        :returns: the log-probability kernel of
+            :func:`veridist.statistics._logprob.build_kernel`, cached after the
+            first call.
+        """
 
         if self._kernel is None:
             from veridist.statistics._logprob import build_kernel
@@ -178,7 +217,42 @@ class ContributionEvaluator:
     def evaluate(self, observations: Sequence[object]) -> list[_Outcome]:
         """The term of each observation, or the code of its failure, in order.
 
-        Every observation must be of one of the eight observation types.
+        Every observation must be of one of the eight observation types (the
+        four censoring kinds on the lifetime and value domains); a row settles
+        to a finite ``float`` when its term is representable and to its
+        :class:`~veridist.statistics.log_density.LogDensityErrorCode` when it is
+        not.  Rows that need the kernels or the closed ratios are batched and
+        settled together; a refused batch is retried row by row, so one hostile
+        row cannot spoil its neighbours.
+
+        :param observations: the rows, in input order (callers batch at
+            ``BATCH_SIZE``).
+        :returns: one outcome per observation, in input order.
+        :raises KeyError: for an object that is not one of the eight types.
+        :raises RuntimeError: when a row settles to no outcome (an internal
+            inconsistency).
+
+        Example::
+
+            >>> from veridist.families.registry import FamilyId
+            >>> from veridist.domain.lifetimes import (
+            ...     ExactLifetime,
+            ...     RightCensoredLifetime,
+            ... )
+            >>> from veridist.statistics._log_contributions import (
+            ...     ContributionEvaluator,
+            ... )
+            >>> from veridist.statistics.lifetime_log_likelihood import (
+            ...     _evaluate_log_survival,
+            ... )
+            >>> evaluator = ContributionEvaluator(
+            ...     FamilyId.EXPONENTIAL, {"rate": 0.5}, _evaluate_log_survival
+            ... )
+            >>> terms = evaluator.evaluate(
+            ...     [ExactLifetime(1.0), RightCensoredLifetime(2.0)]
+            ... )
+            >>> [round(term, 6) for term in terms]
+            [-1.193147, -1.0]
         """
 
         outcomes: list[_Outcome | None] = [None] * len(observations)
@@ -188,10 +262,17 @@ class ContributionEvaluator:
         for index, outcome in self._finish(pending):
             outcomes[index] = outcome
         settled = [outcome for outcome in outcomes if outcome is not None]
-        assert len(settled) == len(observations)
+        if len(settled) != len(observations):
+            raise RuntimeError("every observation must settle to one outcome")
         return settled
 
     def _density(self, point: float) -> float | LogDensityErrorCode:
+        """The scalar log-density of ``point`` through the validated seam.
+
+        :returns: the finite term, or the code of its scalar failure; a failure
+            comes back as a code here, never as an exception.
+        """
+
         evaluated = _evaluate_validated_log_density(self.family, self.parameters, point)
         if type(evaluated) is LogDensityFailure:
             return evaluated.code
@@ -199,6 +280,14 @@ class ContributionEvaluator:
         return evaluated.log_density
 
     def _survival(self, point: float) -> float | LogDensityErrorCode:
+        """The legacy scalar log-survival of ``point``, or the code of its failure.
+
+        Used for right-censored rows without a truncation window, so their
+        terms are bit for bit what the earlier releases computed.
+
+        :returns: the finite term, or the code of its scalar failure.
+        """
+
         evaluated = self.legacy_survival(self.family, self.parameters, point)
         if type(evaluated) is LogDensityFailure:
             return evaluated.code
@@ -206,7 +295,13 @@ class ContributionEvaluator:
         return evaluated.log_density
 
     def _classify(self, index: int, observation: Any, pending: list[_Pending]) -> _Outcome | None:
-        """Settle a row now (a number or a code), or queue it and return ``None``."""
+        """Settle a row now (a number or a code), or queue it and return ``None``.
+
+        Exact rows settle immediately unless a window makes them a ratio;
+        right-censored rows outside the support fail immediately, without one
+        take the legacy survival, and with one join the kernel batch; left- and
+        interval-censored rows always join it with their numerator window.
+        """
 
         kind = KIND[type(observation)]
         point = float(_POINT[type(observation)](observation))
@@ -238,7 +333,12 @@ class ContributionEvaluator:
         return None
 
     def _finish(self, pending: list[_Pending]) -> list[tuple[int, _Outcome]]:
-        """The terms of the queued rows; a refused batch is retried row by row."""
+        """The terms of the queued rows; a refused batch is retried row by row.
+
+        An ``ArithmeticError`` from the kernels (an unconverged expansion)
+        settles a lone row as ``nonfinite_log_density`` and splits a batch into
+        single-row retries, so one hostile row cannot spoil its neighbours.
+        """
 
         if not pending:
             return []
@@ -253,6 +353,17 @@ class ContributionEvaluator:
             return settled
 
     def _evaluate_pending(self, pending: list[_Pending]) -> list[tuple[int, _Outcome]]:
+        """Settle the queued rows: closed ratios first, then the kernel batches.
+
+        The exponential and Weibull rows truncated below only take their closed
+        ratio form (:meth:`_ratio_rows`); the rest split into censored
+        numerators and truncation denominators, each computed by one
+        :func:`_windows` kernel call.  A truncated row's term is its numerator
+        (or its density) minus its window's log-probability.
+
+        :raises ArithmeticError: from the kernels; handled by :meth:`_finish`.
+        """
+
         values = self._ratio_rows(pending)
         generic = [row for row in pending if row.index not in values]
         censored = [row for row in generic if row.numerator is not None]
@@ -267,7 +378,18 @@ class ContributionEvaluator:
         return [(row.index, _settle(values[row.index])) for row in pending]
 
     def _ratio_rows(self, pending: list[_Pending]) -> dict[int, float]:
-        """Closed-ratio terms of the exponential and Weibull rows truncated below only."""
+        """Closed-ratio terms of the exponential and Weibull rows truncated below only.
+
+        For those families and that shape — a lower truncation point ``a`` and
+        no upper one — exact and right-censored rows have closed forms that
+        share nothing with the generic difference of log-probabilities:
+        ``log(rate) - rate * (x - a)`` and ``-rate * (c - a)`` for the
+        exponential, and the ``expm1`` form of the position ratio for the
+        Weibull minimum (see the module docstring).
+
+        :returns: a mapping from row index to term for the rows that took a
+            closed ratio; empty for other families or row shapes.
+        """
 
         if self.family not in (FamilyId.EXPONENTIAL, FamilyId.WEIBULL_MIN):
             return {}
@@ -292,12 +414,28 @@ class ContributionEvaluator:
         return {row.index: float(term) for row, term in zip(rows, terms.tolist(), strict=True)}
 
     def _exponential_ratio(self, point: Any, a: Any, exact: Any) -> Any:
+        """Vectorized closed ratio terms of the exponential rows below ``a``.
+
+        ``log(rate) - rate * (x - a)`` for exact rows and ``-rate * (c - a)``
+        for right-censored ones: the density or survival of the row minus the
+        survival at the truncation point, with the shared ``log(rate)`` and the
+        ``rate * a`` term cancelling exactly.
+        """
+
         rate = self.parameters["rate"]
         np = _numpy()
         with np.errstate(all="ignore"):
             return np.where(exact, log(rate), 0.0) - rate * (point - a)
 
     def _weibull_ratio(self, point: Any, a: Any, exact: Any) -> Any:
+        """Vectorized closed ratio terms of the Weibull rows below ``a``.
+
+        ``-exp(shape * log(a/scale)) * expm1(shape * log(x/a))`` is the mass
+        moved between the truncation point and the observation, taken through
+        the ``expm1`` of the exact-binary position ratio; exact rows add the
+        full log-density on top, right-censored rows nothing.
+        """
+
         from veridist.statistics._logmath import log_ratio
 
         shape = self.parameters["shape"]
@@ -310,7 +448,13 @@ class ContributionEvaluator:
 
 
 def _windows(ends: list[tuple[float, float]], kernel: Callable[[], Any]) -> list[float]:
-    """``log P`` of each window ``(low, high)``, in one kernel call."""
+    """``log P`` of each window ``(low, high)``, in one kernel call.
+
+    :param ends: the windows as flat float64 endpoint pairs; empty returns
+        empty without touching numpy.
+    :param kernel: the built-kernel provider, called once and lazily.
+    :returns: one term per window, in input order.
+    """
 
     if not ends:
         return []
@@ -324,7 +468,16 @@ def _windows(ends: list[tuple[float, float]], kernel: Callable[[], Any]) -> list
 
 
 def _settle(value: float) -> _Outcome:
-    """A finite term, or the code of why ``value`` is none."""
+    """A finite term, or the code of why ``value`` is none.
+
+    ``-inf`` is ``NUMERICAL_OVERFLOW`` (the true term is finite in exact
+    arithmetic but below ``-max_float``); any other non-finite value — NaN,
+    +inf — is ``NONFINITE_LOG_DENSITY``.
+
+    :param value: the computed term.
+    :returns: the finite term, or the :class:`LogDensityErrorCode` of its
+        failure.
+    """
 
     if isfinite(value):
         return value

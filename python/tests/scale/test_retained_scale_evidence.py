@@ -32,23 +32,48 @@ CSV_CHECKER = _load("retained_csv_checker", "check_scale_csv_exponential_evidenc
 LIKELIHOOD_CHECKER = _load("retained_likelihood_checker", "check_log_likelihood_scale_evidence.py")
 
 
-def _candidate_is_available() -> bool:
-    try:
-        subprocess.run(
-            ["git", "-C", str(REPO), "cat-file", "-e", f"{CANDIDATE}^{{commit}}"],
-            check=True,
-            capture_output=True,
+def _candidate_commit_is_in_history() -> bool:
+    """True when CANDIDATE is an object of this checkout.
+
+    The probe is deliberately split in two.  Only a provably healthy git
+    repository with a provably missing commit is skipped: a shallow or partial
+    clone legitimately does not carry the historical commit the retained
+    evidence was measured at, and that is an environment condition rather than
+    a defect in the evidence.  A checkout that is not a usable git repository
+    cannot bind retained evidence to its history at all (the checkers verify
+    the candidate is an ancestor of HEAD), so that case raises here instead of
+    skipping and silently masking a broken run.  A missing git binary raises
+    ``OSError`` for the same reason.
+    """
+    repository = subprocess.run(
+        ["git", "-C", str(REPO), "rev-parse", "--git-dir"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if repository.returncode != 0:
+        raise RuntimeError(
+            f"{REPO} is not a usable git checkout, so the retained evidence cannot be "
+            f"validated against its history: "
+            f"{repository.stderr.strip() or f'exit status {repository.returncode}'}"
         )
-    except (OSError, subprocess.CalledProcessError):
-        return False
-    return True
+    exists = subprocess.run(
+        ["git", "-C", str(REPO), "cat-file", "-e", f"{CANDIDATE}^{{commit}}"],
+        check=False,
+        capture_output=True,
+    )
+    return exists.returncode == 0
+
+
+CANDIDATE_IN_HISTORY = _candidate_commit_is_in_history()
+SKIP_REASON = (
+    f"the evidence candidate commit {CANDIDATE} is not in this checkout's history "
+    "(a shallow or partial clone); fetch the full history to run the retained-evidence "
+    "checks"
+)
 
 
 class RetainedScaleEvidenceTests(unittest.TestCase):
-    def setUp(self) -> None:
-        if not _candidate_is_available():
-            self.skipTest("the evidence candidate commit is not in this checkout's history")
-
     @staticmethod
     def _load_artifact(name: str) -> object:
         return json.loads((EVIDENCE / name).read_text(encoding="utf-8"))
@@ -59,6 +84,7 @@ class RetainedScaleEvidenceTests(unittest.TestCase):
         )
         self.assertEqual(sorted(path.name for path in EVIDENCE.iterdir()), expected)
 
+    @unittest.skipUnless(CANDIDATE_IN_HISTORY, SKIP_REASON)
     def test_engine_evidence_passes_its_checker(self) -> None:
         # The Linux ladder includes the 1e9-row rung; the Windows ladder does not.
         for platform in PLATFORMS:
@@ -72,6 +98,7 @@ class RetainedScaleEvidenceTests(unittest.TestCase):
                 )
                 self.assertEqual(errors, [])
 
+    @unittest.skipUnless(CANDIDATE_IN_HISTORY, SKIP_REASON)
     def test_csv_exponential_evidence_passes_its_checker(self) -> None:
         for platform in PLATFORMS:
             with self.subTest(platform=platform):
@@ -79,6 +106,7 @@ class RetainedScaleEvidenceTests(unittest.TestCase):
                 errors = CSV_CHECKER.validate(artifact, expected_git_sha=CANDIDATE, repo_root=REPO)
                 self.assertEqual(errors, [])
 
+    @unittest.skipUnless(CANDIDATE_IN_HISTORY, SKIP_REASON)
     def test_log_likelihood_evidence_passes_its_checker(self) -> None:
         for platform in PLATFORMS:
             with self.subTest(platform=platform):

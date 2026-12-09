@@ -280,8 +280,10 @@ class SqliteDurabilityPragmaTests(unittest.TestCase):
         recorded: list[str] = []
         original_connect = SQLiteCheckpointStore._connect
 
-        def spying_connect(self: SQLiteCheckpointStore) -> _StatementSpy:
-            return _StatementSpy(original_connect(self), recorded)
+        def spying_connect(
+            self: SQLiteCheckpointStore, *, read_only: bool = False
+        ) -> _StatementSpy:
+            return _StatementSpy(original_connect(self, read_only=read_only), recorded)
 
         initial = _empty_record()
         with tempfile.TemporaryDirectory() as directory:

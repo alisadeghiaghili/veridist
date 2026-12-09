@@ -100,6 +100,20 @@ class VeridistWorkflowContractTests(unittest.TestCase):
         self.assertIn("--manifest quality/coverage-manifest.json", self.workflow)
         self.assertIn("--coverage-json coverage.json", self.workflow)
 
+    def test_changed_lines_gate_requires_full_coverage_of_the_diff(self) -> None:
+        self.assertIn("--cov-report=xml:coverage.xml", self.workflow)
+        step = self.workflow.split(
+            "      - name: Enforce 100% coverage on changed lines", maxsplit=1
+        )[1]
+        step = step.split("\n      - name:", maxsplit=1)[0]
+        self.assertIn("diff-cover coverage.xml", step)
+        self.assertIn("--fail-under=100", step)
+        self.assertIn("EVENT_NAME: ${{ github.event_name }}", step)
+        self.assertIn("BASE_SHA: ${{ github.event.pull_request.base.sha }}", step)
+        self.assertIn("BEFORE_SHA: ${{ github.event.before }}", step)
+        # Event values reach the script only through environment variables.
+        self.assertNotIn("${{", step.split("run: |", maxsplit=1)[1])
+
     def test_non_linux_job_runs_the_suite_on_windows_and_macos_with_one_python(self) -> None:
         job = re.search(r"(?ms)^  tests-os:$(.*?)(?=^  \S|\Z)", self.workflow)
         self.assertIsNotNone(job)

@@ -87,7 +87,15 @@ def defer_library_tests(items: list[Any]) -> None:
 
 
 def must_restart(path: Path, environ: Mapping[str, str]) -> bool:
-    """Whether the test module at ``path`` must run in a fresh process, not this one."""
+    """Whether the test module at ``path`` must run in a fresh process, not this one.
+
+    The ``os.name == "posix"`` guard is explicit, not redundant by accident:
+    the whole mechanism replaces a forked child via ``execve``, and
+    ``os.register_at_fork`` (which sets ``forked``) only exists on POSIX.  On
+    Windows there is no ``fork``, so ``forked`` never becomes true, library
+    tests run in-process, and the conftest hang watchdog is their backstop;
+    the mutation runner itself is Linux-only for the same reason.
+    """
 
     return (
         forked

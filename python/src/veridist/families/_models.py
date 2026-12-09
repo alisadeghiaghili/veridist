@@ -147,11 +147,26 @@ class ExponentialModel(Model):
     positive_support = True
 
     def __init__(self, events: int, total_time: float, censored: int) -> None:
+        """Prepare the sufficient statistics of one censored exponential sample.
+
+        :param events: number of exactly observed event times.
+        :param total_time: total time on test (``sum(exact) + sum(censored)``), in the
+            time unit of the observations.
+        :param censored: number of right-censored observations; zero enables the exact
+            chi-square interval (:attr:`Model.exact_interval_available`), because the
+            pivot needs the total time to be a sum of event times.
+        """
         self.events = events
         self.total_time = total_time
         self.exact_interval_available = censored == 0
 
     def evaluate(self, theta: tuple[float, ...], *, precise: bool = True) -> Evaluation:
+        """Return the closed-form evaluation at ``theta = (rate,)``.
+
+        The log-likelihood is ``events * log(rate) - rate * total_time``, the gradient
+        ``events / rate - total_time`` and the Hessian ``-events / rate**2``; the
+        ``precise`` flag is irrelevant (the derivatives are analytic).
+        """
         (rate,) = theta
         events = float(self.events)
         return Evaluation(
@@ -161,9 +176,18 @@ class ExponentialModel(Model):
         )
 
     def mean(self, theta: tuple[float, ...]) -> float:
+        """Return ``1 / rate``, the mean lifetime, at ``theta = (rate,)``."""
         return 1.0 / theta[0]
 
     def reparameterization(self, quantity: str, argument: float) -> Reparameterization | None:
+        """Return the closed-form profile reparameterizations of the rate.
+
+        ``quantity`` is ``"mean"``, ``"quantile"`` or ``"survival"`` and ``argument``
+        the probability or the time.  The rate is solved in closed form — ``1 / value``
+        for the mean, ``-log1p(-probability) / value`` for the quantile and
+        ``-log(value) / argument`` for the survival — so the one-parameter model needs
+        no free index and ``build`` ignores ``free``.
+        """
         if quantity == "mean":
             return Reparameterization(None, lambda value, _free: (1.0 / value,))
         if quantity == "quantile":
@@ -176,7 +200,13 @@ class ExponentialModel(Model):
 
 
 class WeibullModel(Model):
-    """Weibull-minimum with ``shape`` and ``scale``."""
+    """Weibull-minimum (``shape``, ``scale``) on right-censored data.
+
+    The constructor collapses the sample to its sufficient statistics: the event
+    count, the sum of the logarithms of the exact times, and grouped
+    ``(log time, multiplicity)`` pairs over exact and censored times together.  The
+    log-likelihood and its derivatives are closed-form in both parameters.
+    """
 
     family = FamilyId.WEIBULL_MIN
     names = ("shape", "scale")
@@ -184,6 +214,12 @@ class WeibullModel(Model):
     positive_support = True
 
     def __init__(self, exact: tuple[float, ...], censored: tuple[float, ...]) -> None:
+        """Collapse the sample to sufficient statistics.
+
+        :param exact: positive event times.
+        :param censored: positive right-censoring times; grouped with the exact times
+            into ``(log time, multiplicity)`` pairs in first-seen order.
+        """
         self.events = len(exact)
         self.exact_log_sum = fsum(log(time) for time in exact)
         self.groups = tuple(
@@ -191,6 +227,13 @@ class WeibullModel(Model):
         )
 
     def evaluate(self, theta: tuple[float, ...], *, precise: bool = True) -> Evaluation:
+        """Return the log-likelihood, gradient and Hessian at ``theta = (shape, scale)``.
+
+        Every group is evaluated in log-space: with ``deviation = log(time) -
+        log(scale)`` it contributes ``multiplicity * exp(shape * deviation)`` and its
+        first and second derivatives in the deviations; the sums use
+        :func:`math.fsum`.  The ``precise`` flag is irrelevant (analytic derivatives).
+        """
         shape, scale = theta
         events = float(self.events)
         log_scale = log(scale)
@@ -225,11 +268,22 @@ class WeibullModel(Model):
         return Evaluation(value, gradient, hessian)
 
     def mean(self, theta: tuple[float, ...]) -> float:
+        """Return ``scale * gamma(1 + 1 / shape)``, the mean lifetime."""
         shape, scale = theta
         return scale * gamma(1.0 + 1.0 / shape)
 
     def reparameterization(self, quantity: str, argument: float) -> Reparameterization | None:
+        """Return the profile reparameterizations of the Weibull mean, quantile and survival.
+
+        The shape stays the free parameter (``free_index=0``) and the scale is solved
+        from the quantity: ``value / gamma(1 + 1 / shape)`` for the mean,
+        ``value / level ** (1 / shape)`` with ``level = -log1p(-probability)`` for the
+        ``probability`` quantile, and ``argument / (-log(value)) ** (1 / shape)`` for
+        the survival at ``argument``.
+        """
+
         def with_scale(scale_of: Callable[[float, float], float]) -> Reparameterization:
+            """Keep ``shape`` free and derive the scale from the profiled quantity."""
             return Reparameterization(0, lambda value, shape: (shape, scale_of(value, shape)))
 
         if quantity == "mean":
@@ -249,6 +303,7 @@ class _Sums:
     __slots__ = ("g", "gp", "zg", "zgp", "zzgp")
 
     def __init__(self) -> None:
+        """Start with the five accumulation lists empty; :meth:`add` fills them."""
         self.g: list[float] = []
         self.zg: list[float] = []
         self.gp: list[float] = []
@@ -334,6 +389,19 @@ class GaussianModel(Model):
         censored: tuple[float, ...],
         constant: float,
     ) -> None:
+        """Collapse a censored sample to the statistics an exact-observation pass needs.
+
+        :param family: :attr:`~veridist.families.registry.FamilyId.NORMAL` or
+            ``LOGNORMAL``.
+        :param names: the canonical parameter names — ``("mu", "sigma")`` for the
+            normal, ``("mu_log", "sigma_log")`` for the lognormal.
+        :param exact: the exact observations (values, or their logarithms for the
+            lognormal); must be non-empty.
+        :param censored: the right-censoring points, transformed like ``exact``.
+        :param constant: additive constant of the log-likelihood: the Jacobian
+            ``-sum(log t)`` of the exact observations for the lognormal, ``0`` for
+            the normal.
+        """
         center = fsum(exact) / len(exact)
         deviations = tuple(value - center for value in exact)
         self._set(
@@ -358,6 +426,9 @@ class GaussianModel(Model):
         constant: float,
         censored: tuple[tuple[float, int], ...],
     ) -> None:
+        """Store the collapsed sample statistics; the shared assignment point of both
+        constructors (values and summary statistics).
+        """
         self.family = family
         self.names = names
         self.positive_support = family is FamilyId.LOGNORMAL
@@ -392,6 +463,13 @@ class GaussianModel(Model):
         return model
 
     def evaluate(self, theta: tuple[float, ...], *, precise: bool = True) -> Evaluation:
+        """Return the log-likelihood, gradient and Hessian at ``theta = (mu, sigma)``.
+
+        The exact observations enter in closed form through their count and the sums of
+        deviations from their mean; only the censoring points are stepped through, one
+        :func:`normal_hazard` evaluation per distinct point, and the derivatives are
+        assembled by :func:`location_scale_evaluation`.
+        """
         mu, sigma = theta
         events = self.events
         shift = mu - self.center
@@ -415,6 +493,7 @@ class GaussianModel(Model):
         return location_scale_evaluation(fsum(terms), events, sigma, sums)
 
     def mean(self, theta: tuple[float, ...]) -> float:
+        """Return ``mu`` for the normal and ``exp(mu + sigma**2 / 2)`` for the lognormal."""
         mu, sigma = theta
         return exp(mu + 0.5 * sigma * sigma) if self.positive_support else mu
 
@@ -452,11 +531,24 @@ class GumbelModel(Model):
     positive_support = False
 
     def __init__(self, exact: tuple[float, ...], censored: tuple[float, ...]) -> None:
+        """Group the sample into ``(value, multiplicity)`` pairs.
+
+        :param exact: exact observations (real values; the right Gumbel lives on the
+            whole real line, so they may be negative).
+        :param censored: right-censoring points, likewise real.
+        """
         self.events = len(exact)
         self.exact = _grouped(exact)
         self.censored = _grouped(censored)
 
     def evaluate(self, theta: tuple[float, ...], *, precise: bool = True) -> Evaluation:
+        """Return the log-likelihood, gradient and Hessian at ``theta = (location, scale)``.
+
+        With ``z = (time - location) / scale`` each exact term contributes
+        ``-z - exp(-z)`` and each censored term ``log S(z)`` from
+        :func:`_gumbel_censored`; :func:`location_scale_evaluation` assembles the
+        derivatives.  The ``precise`` flag is irrelevant (analytic derivatives).
+        """
         location, scale = theta
         terms = [-self.events * log(scale)]
         sums = _Sums()
@@ -473,6 +565,7 @@ class GumbelModel(Model):
         return location_scale_evaluation(fsum(terms), self.events, scale, sums)
 
     def mean(self, theta: tuple[float, ...]) -> float:
+        """Return ``location + Euler-Mascheroni constant * scale``."""
         location, scale = theta
         return location + _EULER_GAMMA * scale
 
@@ -489,6 +582,13 @@ class GammaModel(Model):
     positive_support = True
 
     def __init__(self, exact: tuple[float, ...], censored: tuple[float, ...]) -> None:
+        """Prepare the sample: sums over the exact values and grouped censoring points.
+
+        :param exact: positive event times; must be non-empty (the uncensored sums
+            ``sum x`` and ``sum log x`` are kept, not the values).
+        :param censored: positive right-censoring times, grouped into
+            ``(time, log time, multiplicity)`` triples.
+        """
         self.events = len(exact)
         self.sum_exact = fsum(exact)
         self.sum_logs = fsum(log(time) for time in exact)
@@ -508,6 +608,12 @@ class GammaModel(Model):
         return model
 
     def _exact_value(self, shape: float, scale: float) -> float:
+        """Return the exact-observation part of the log-likelihood at ``(shape, scale)``.
+
+        The closed-form gamma terms ``-events * lgamma(shape) - events * shape *
+        log(scale) + (shape - 1) * sum(log x) - sum(x) / scale`` without any censored
+        contribution.
+        """
         events = float(self.events)
         return (
             -events * lgamma(shape)
@@ -517,6 +623,13 @@ class GammaModel(Model):
         )
 
     def log_likelihood(self, theta: tuple[float, ...]) -> float:
+        """Return the full censored log-likelihood at ``theta = (shape, scale)``.
+
+        The analytic exact terms plus ``multiplicity * log Q(shape, time / scale)`` per
+        censoring group (``Q`` the regularized upper incomplete gamma), summed with
+        :func:`math.fsum`.  This override avoids assembling derivatives the value does
+        not need.
+        """
         shape, scale = theta
         log_scale = log(scale)
         terms = [self._exact_value(shape, scale)]
@@ -527,6 +640,14 @@ class GammaModel(Model):
         return fsum(terms)
 
     def evaluate(self, theta: tuple[float, ...], *, precise: bool = True) -> Evaluation:
+        """Return the log-likelihood, gradient and Hessian at ``theta = (shape, scale)``.
+
+        The scale derivatives are analytic; the shape derivatives of the censored terms
+        are central differences in ``log(shape)``: five-point Richardson-extrapolated
+        stencils (step ``_GAMMA_SHAPE_STEP``) when ``precise``, plain three-point
+        differences (step ``_GAMMA_FAST_STEP``) otherwise.  See the module docstring
+        for the truncation/rounding analysis.
+        """
         shape, scale = theta
         events = float(self.events)
         log_scale = log(scale)
@@ -577,6 +698,7 @@ class GammaModel(Model):
         return Evaluation(fsum(value), gradient, hessian)
 
     def mean(self, theta: tuple[float, ...]) -> float:
+        """Return ``shape * scale``, the mean lifetime."""
         shape, scale = theta
         return shape * scale
 
@@ -606,6 +728,16 @@ def build_model(family: FamilyId, exact: tuple[float, ...], censored: tuple[floa
     For the lifetime families the values are the positive event and censoring times; for
     the real-line families they are the values themselves.  The exponential model is built
     from its sufficient statistics instead (:class:`ExponentialModel`).
+
+    Example::
+
+        >>> from veridist.families._models import build_model
+        >>> from veridist.families.registry import FamilyId
+        >>> model = build_model(FamilyId.WEIBULL_MIN, (1.0, 2.0), (4.0,))
+        >>> model.names
+        ('shape', 'scale')
+        >>> round(model.evaluate((1.5, 2.0)).value, 6)
+        -5.103918
     """
 
     if family is FamilyId.WEIBULL_MIN:

@@ -70,19 +70,107 @@ class V1ReliabilityFitTests(unittest.TestCase):
         self.assertEqual(fit_weibull(zero_event).code, WeibullFitFailureCode.INVALID_SUPPORT)
         self.assertEqual(fit_lognormal(zero_event).code, LognormalFitFailureCode.INVALID_SUPPORT)
 
-    def test_invalid_fixed_shape_and_degenerate_log_sample_are_non_estimates(self) -> None:
-        from veridist.families.lognormal import LognormalFitFailureCode, fit_lognormal
-        from veridist.families.weibull import WeibullFitFailureCode, fit_weibull
+    def test_invalid_fixed_shape_raises_instead_of_reporting_a_statistical_failure(
+        self,
+    ) -> None:
+        # A non-positive/non-finite `fixed_shape` is a programmer error: it used
+        # to be raised inside the fit's `try`, so the `except (ArithmeticError,
+        # OverflowError, ValueError)` converted it into an OPTIMIZER_EXHAUSTED
+        # statistical failure. It is validated before the try now and always
+        # raises -- a real-but-unusable value raises ValueError, a non-real one
+        # raises TypeError, exactly as before for the TypeError class.
+        from veridist.families.weibull import fit_weibull
 
-        self.assertEqual(
-            fit_weibull((ExactLifetime(1.0),), fixed_shape=-1.0).code,
-            WeibullFitFailureCode.OPTIMIZER_EXHAUSTED,
+        observations = (ExactLifetime(1.0), ExactLifetime(2.0))
+        for bad in (0.0, -1.0, float("nan"), float("inf"), -float("inf"), -0.0):
+            with self.subTest(fixed_shape=repr(bad)):
+                with self.assertRaises(ValueError):
+                    fit_weibull(observations, fixed_shape=bad)
+        for bad in ("one", True, False, 1 + 2j, [2.0]):
+            with self.subTest(fixed_shape=repr(bad)):
+                with self.assertRaises(TypeError):
+                    fit_weibull(observations, fixed_shape=bad)
+
+    def test_explicit_none_fixed_shape_estimates_the_shape_freely(self) -> None:
+        # `fixed_shape=None` is the documented default sentinel for "estimate
+        # the shape"; passing it explicitly must behave exactly like omitting
+        # it -- a free fit, never a raise and never a failure result.
+        from veridist.families.weibull import fit_weibull
+
+        observations = (ExactLifetime(1.0), ExactLifetime(2.5), ExactLifetime(4.0))
+        explicit = fit_weibull(observations, fixed_shape=None)
+        self.assertTrue(explicit.converged)
+        self.assertNotEqual(getattr(explicit, "code", None), "DEGENERATE_SAMPLE")
+        self.assertEqual(explicit, fit_weibull(observations))
+
+    def test_valid_fixed_shape_is_kept_exactly(self) -> None:
+        from veridist.families.weibull import fit_weibull
+
+        observations = (ExactLifetime(1.0), ExactLifetime(2.5), ExactLifetime(4.0))
+        for shape in (1.0, 1.3, 2.5):
+            with self.subTest(fixed_shape=shape):
+                result = fit_weibull(observations, fixed_shape=shape)
+                self.assertTrue(result.converged)
+                self.assertEqual(result.shape, shape)
+
+    def test_an_overflowing_fixed_shape_still_reports_the_statistical_failure(self) -> None:
+        # A huge but valid fixed_shape overflows `exp(shape * log_time)` inside
+        # the likelihood: that remains the OPTIMIZER_EXHAUSTED statistical
+        # failure (a numerical property of the sample), not a raise.
+        from veridist.families.weibull import WeibullFitFailure, WeibullFitFailureCode, fit_weibull
+
+        observations = (ExactLifetime(1.0), ExactLifetime(2.5), ExactLifetime(4.0))
+        result = fit_weibull(observations, fixed_shape=1e300)
+        assert isinstance(result, WeibullFitFailure)
+        self.assertIs(result.code, WeibullFitFailureCode.OPTIMIZER_EXHAUSTED)
+
+    def test_lognormal_exhaustion_survives_beyond_the_degeneracy_rule(self) -> None:
+        # Two distinct raw times whose logarithms round to the same double are
+        # NOT caught by the identical-value rule, but the uncensored closed
+        # form then has sigma == 0 exactly. That remains an OPTIMIZER_EXHAUSTED
+        # statistical failure -- not a raise, and not DEGENERATE_SAMPLE.
+        from veridist.families.lognormal import (
+            LognormalFitFailure,
+            LognormalFitFailureCode,
+            fit_lognormal,
         )
-        with self.assertRaises(TypeError):
-            fit_weibull((ExactLifetime(1.0),), fixed_shape="one")
-        self.assertEqual(
-            fit_lognormal((ExactLifetime(1.0), ExactLifetime(1.0))).code,
-            LognormalFitFailureCode.OPTIMIZER_EXHAUSTED,
+
+        low = math.nextafter(1e300, 0.0)
+        self.assertEqual(math.log(low), math.log(1e300))
+        result = fit_lognormal((ExactLifetime(low), ExactLifetime(1e300)))
+        assert isinstance(result, LognormalFitFailure)
+        self.assertIs(result.code, LognormalFitFailureCode.OPTIMIZER_EXHAUSTED)
+
+    def test_degenerate_lognormal_sample_is_declared_like_its_siblings(self) -> None:
+        # Previously an identical-value lognormal sample fell through to the
+        # uncensored closed form, whose `sigma <= 0` guard raised ValueError
+        # inside the fit's `try` and was reported as OPTIMIZER_EXHAUSTED; a
+        # censored identical sample instead drifted to BOUNDARY_SOLUTION. Both
+        # are now DEGENERATE_SAMPLE up front, like weibull/gamma/normal/gumbel.
+        from veridist.families.lognormal import LognormalFitFailureCode, fit_lognormal
+
+        single = fit_lognormal((ExactLifetime(1.0),))
+        self.assertEqual(single.code, LognormalFitFailureCode.DEGENERATE_SAMPLE)
+        self.assertFalse(single.converged)
+        self.assertEqual(single.restart_failures, 0)
+
+        repeated = fit_lognormal((ExactLifetime(1.0), ExactLifetime(1.0)))
+        self.assertEqual(repeated.code, LognormalFitFailureCode.DEGENERATE_SAMPLE)
+
+        # A tied censored time at the common exact time does not add
+        # information either; still degenerate.
+        with_tied_censoring = fit_lognormal(
+            (ExactLifetime(2.0), ExactLifetime(2.0), RightCensoredLifetime(2.0))
+        )
+        self.assertEqual(with_tied_censoring.code, LognormalFitFailureCode.DEGENERATE_SAMPLE)
+
+        # A censored time strictly beyond the tied exact times is not covered by
+        # the degeneracy rule.
+        not_degenerate = fit_lognormal(
+            (ExactLifetime(2.0), ExactLifetime(2.0), RightCensoredLifetime(2.1))
+        )
+        self.assertNotEqual(
+            getattr(not_degenerate, "code", None), LognormalFitFailureCode.DEGENERATE_SAMPLE
         )
 
     def test_estimate_value_objects_reject_non_finite_parameters(self) -> None:

@@ -30,11 +30,38 @@ _LENGTH_BYTES: Final = 4
 
 
 def _invalid() -> ScaleStateError:
+    """The one refusal for every structural defect: ``STATE_BYTES_INVALID``.
+
+    :returns: a :class:`ScaleStateError` whose message is the code alone; no
+        decoded content ever reaches it.
+    """
     return ScaleStateError(ScaleStateErrorCode.STATE_BYTES_INVALID)
 
 
 def encode_frame(tag: str, version: int, count: int, integers: Sequence[int]) -> bytes:
-    """Encode trusted state facts; callers have already bounded every value."""
+    """Encode trusted state facts; callers have already bounded every value.
+
+    The layout is the one of the module documentation: magic, tag, schema version,
+    observation count, one signed magnitude per integer, and the SHA-256 of every
+    preceding byte. A magnitude has no leading zero byte, zero is the empty
+    magnitude with sign 0, and the frame has no trailing bytes, so one state has
+    exactly one encoding.
+
+    :param tag: the ASCII state tag (for example ``"scale.exponential"``).
+    :param version: the schema version, stored as two big-endian bytes.
+    :param count: the observation count, stored as eight big-endian bytes.
+    :param integers: the exact state integers, one signed magnitude each.
+    :returns: the frame bytes, checksum included.
+
+    Example::
+
+        >>> from veridist.scale._codec import encode_frame
+        >>> frame = encode_frame("t", 1, 2, (7, -3, 0))
+        >>> frame[:4], len(frame)
+        (b'VDSS', 66)
+        >>> encode_frame("t", 1, 2, (7, -3, 0)) == frame  # one state, one encoding
+        True
+    """
 
     tag_bytes = tag.encode("ascii")
     body = bytearray(MAGIC)
@@ -53,14 +80,24 @@ def encode_frame(tag: str, version: int, count: int, integers: Sequence[int]) ->
 
 
 class _Cursor:
-    """A bounded reader over the checksummed part of a frame."""
+    """A bounded reader over the checksummed part of a frame.
+
+    It reads big-endian integers of fixed width and byte chunks of requested
+    length, and it can never read past ``end`` (the checksum never belongs to it).
+    """
 
     def __init__(self, data: bytes, position: int, end: int) -> None:
+        """A cursor at ``position`` over ``data``, bounded at ``end`` (exclusive)."""
         self._data = data
         self._position = position
         self._end = end
 
     def take(self, size: int) -> bytes:
+        """The next ``size`` bytes, advancing the cursor.
+
+        :raises ScaleStateError: with ``STATE_BYTES_INVALID`` when fewer than
+            ``size`` bytes remain before the end.
+        """
         stop = self._position + size
         if stop > self._end:
             raise _invalid()
@@ -69,9 +106,11 @@ class _Cursor:
         return chunk
 
     def number(self, size: int) -> int:
+        """The next ``size`` bytes as a big-endian unsigned integer."""
         return int.from_bytes(self.take(size), "big")
 
     def finished(self) -> bool:
+        """Whether the cursor reached the end: the structure was consumed exactly."""
         return self._position == self._end
 
 
@@ -80,9 +119,40 @@ def decode_frame(
 ) -> tuple[int, tuple[int, ...]]:
     """Strictly decode one frame into ``(observation count, integers)``.
 
-    ``TypeError`` for a non-bytes argument; a :class:`ScaleStateError` with
-    ``STATE_BYTES_INVALID``, ``STATE_TAG_MISMATCH`` or ``STATE_VERSION_UNSUPPORTED``
-    for every other refusal. No message carries decoded content.
+    The magic, the tag and the schema version are checked first (an unknown
+    version is refused, never migrated), then the checksum, then the structure:
+    a leading zero byte in a magnitude, a negative sign on an empty magnitude or
+    any byte left over is a refusal. One state has exactly one encoding, so a
+    frame that decodes is the one that was encoded.
+
+    :param data: the frame bytes (``bytes`` or ``bytearray``).
+    :param tag: the ASCII state tag the frame must carry.
+    :param version: the schema version the frame must carry.
+    :param integer_count: the number of integers the frame must hold.
+    :returns: the observation count and the integers, as a tuple.
+    :raises TypeError: for a non-bytes argument.
+    :raises ScaleStateError: with ``STATE_BYTES_INVALID``, ``STATE_TAG_MISMATCH``
+        or ``STATE_VERSION_UNSUPPORTED`` for every other refusal. No message
+        carries decoded content.
+
+    Example::
+
+        >>> from veridist.scale._codec import decode_frame, encode_frame
+        >>> frame = encode_frame("t", 1, 2, (7, -3, 0))
+        >>> decode_frame(frame, tag="t", version=1, integer_count=3)
+        (2, (7, -3, 0))
+        >>> decode_frame(frame, tag="other", version=1, integer_count=3)
+        Traceback (most recent call last):
+            ...
+        veridist.scale._errors.ScaleStateError: STATE_TAG_MISMATCH
+        >>> decode_frame(frame, tag="t", version=2, integer_count=3)
+        Traceback (most recent call last):
+            ...
+        veridist.scale._errors.ScaleStateError: STATE_VERSION_UNSUPPORTED
+        >>> decode_frame(frame + b"x", tag="t", version=1, integer_count=3)
+        Traceback (most recent call last):
+            ...
+        veridist.scale._errors.ScaleStateError: STATE_BYTES_INVALID
     """
 
     if not isinstance(data, bytes | bytearray):

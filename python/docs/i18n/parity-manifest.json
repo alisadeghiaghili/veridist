@@ -240,6 +240,31 @@
       "source": "Passing the adequacy check means a family was not rejected at that threshold. It does not show that the family is the true model, and a small sample can fail to reject a poor one. Here only the lognormal family passes, and its AIC is about 10 points below the next family's, so it is selected clearly; the other four are rejected. The calibration evidence is a seeded simulation on a declared grid only; see <a href=\"../../KNOWN_LIMITS.md\">known limits</a> for the exact scope."
     },
     {
+      "id": "DOC-MSG-API-BOOT-01",
+      "page": "api.md",
+      "source": "Bootstrap a confidence interval for one parameter"
+    },
+    {
+      "id": "DOC-MSG-API-BOOT-02",
+      "page": "api.md",
+      "source": "`bootstrap_interval` in `veridist.inference` computes a percentile bootstrap confidence interval for one parameter of one family's maximum-likelihood fit. The observations follow the admission rules of `refit_monte_carlo_gof`: plain, finite, exactly observed real numbers, strictly positive for the lifetime families, any real number for `normal` and `gumbel_right`, and at least the family's minimum count; censored observations raise `TypeError`. `parameter` must name one of that fit's parameters (the `rate` of the exponential, the `shape` and `scale` of the gamma, and so on); an unknown name raises `ValueError`. `confidence` sets the interval level and defaults to 0.95."
+    },
+    {
+      "id": "DOC-MSG-API-BOOT-03",
+      "page": "api.md",
+      "source": "The observed sample is fitted first; if that fit fails, `GofFitError` names the failure code and no interval is computed. Each of the `replicates` replicates then draws as many observations as the sample has from the fitted model with your numpy generator, refits the family, and records the parameter of the refit. A replicate whose refit fails is counted in `failed_replicates`; it is neither retried nor hidden. If every replicate fails, `MonteCarloRefitFailure` is raised instead of an interval; its code is `MONTE_CARLO_REFITS_FAILED` and it remains a `RuntimeError`. A sample of more than `max_observations` observations, and a scale source, are refused with `RefitGofRefused` before anything is fitted; the interval is never made on a subsample. The cost is `replicates` times the cost of one fit to a sample of this size. You own the generator: the result is deterministic for a given seed, so the same seed, sample, family, parameter, and `replicates` produce the identical `BootstrapInterval`."
+    },
+    {
+      "id": "DOC-MSG-API-BOOT-04",
+      "page": "api.md",
+      "source": "The interval is the percentile method at the requested level: the `(1 - confidence) / 2` and `1 - (1 - confidence) / 2` quantiles of the successful refit estimates, each taken with linear interpolation between the two sorted estimates that bracket its position. That is the `linear` method (R type 7), the same convention as numpy's default. The returned `BootstrapInterval` carries the endpoints `lower` and `upper`, the counts `requested_replicates`, `successful_replicates`, and `failed_replicates` (the last two sum to the first), `method` (`percentile`), and `rng_policy` (`caller_owned_generator`)."
+    },
+    {
+      "id": "DOC-MSG-API-BOOT-05",
+      "page": "api.md",
+      "source": "The example draws 40 observations from an exponential distribution with scale 2.0, so the true rate is 0.5, and bootstraps that rate with 199 replicates. The two printed endpoints are the 2.5th and 97.5th percentiles of the 199 refit rates. The interval happens to cover the true rate for this seed, but coverage is not guaranteed: the interval summarizes the uncertainty of these 40 observations, and a different seed gives a different interval."
+    },
+    {
       "id": "DOC-MSG-EXP-01",
       "page": "exponential-right-censoring.md",
       "source": "Exponential right-censoring tutorial"

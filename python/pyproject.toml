@@ -67,8 +67,8 @@ browser = [
     "playwright==1.62.0",
 ]
 lint = [
-    "mypy>=1.13",
-    "ruff>=0.8",
+    "mypy>=1.13,<2",
+    "ruff>=0.8,<0.13",
 ]
 docs = [
     "Sphinx>=8.2,<9",
@@ -122,6 +122,10 @@ source_paths = [
 # Mutation evidence must exercise every test layer that specifies a critical
 # production operation.  The distribution-operation contracts live in the
 # conformance and property suites rather than the legacy unit directories.
+# tests/statistical is deliberately excluded: its calibration sweeps take
+# minutes per run and mutmut re-runs this selection per mutant (see the
+# rationale in tools/mutation_evidence.py); the sweeps still gate every
+# coverage CI run.
 pytest_add_cli_args_test_selection = [
     "tests/contract",
     "tests/reference",

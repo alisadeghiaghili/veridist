@@ -225,8 +225,11 @@ class MigrationLedgerTests(unittest.TestCase):
             checker.write_text(CHECKER_PATH.read_text(encoding="utf-8"), encoding="utf-8")
             for entry in ledger["entries"]:
                 source_path = entry["source"]["path"]
+                # The ledger pins each source to its own frozen commit, not to
+                # HEAD: the legacy tree now lives under legacy/, while the
+                # pinned historical commit still carries the original paths.
                 payload = subprocess.run(
-                    ["git", "show", f"HEAD:{source_path}"],
+                    ["git", "show", f"{entry['source']['commit']}:{source_path}"],
                     cwd=REPOSITORY_ROOT,
                     check=False,
                     capture_output=True,

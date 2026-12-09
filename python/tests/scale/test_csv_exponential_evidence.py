@@ -14,6 +14,8 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.scale.evidence_head import head as _head
+
 TOOLS = Path(__file__).parents[2] / "tools"
 CHECKER = TOOLS / "check_scale_csv_exponential_evidence.py"
 RUNNER = TOOLS / "run_scale_csv_exponential_evidence.py"
@@ -26,10 +28,6 @@ RUNNER_SPEC = importlib.util.spec_from_file_location("scale_runner", RUNNER)
 assert RUNNER_SPEC is not None and RUNNER_SPEC.loader is not None
 RUNNER_MODULE = importlib.util.module_from_spec(RUNNER_SPEC)
 RUNNER_SPEC.loader.exec_module(RUNNER_MODULE)
-
-
-def _head() -> str:
-    return subprocess.check_output(["git", "-C", str(REPO), "rev-parse", "HEAD"], text=True).strip()
 
 
 def _seal(value: dict[str, object]) -> None:

@@ -60,7 +60,24 @@ _REGION_BOUNDS: Final = (SMALL_SHAPE, SADDLE_POINT_SHAPE, 1000.0, GAMMA_MAX_SHAP
 
 
 def shape_region(shape: float) -> str:
-    """Name the range of shapes that ``shape`` lies in (the region a refusal reports)."""
+    """Name the range of shapes that ``shape`` lies in (the region a refusal reports).
+
+    The five regions are the branch boundaries of the kernel: below ``SMALL_SHAPE``
+    the small-shape expansion takes over, from ``SADDLE_POINT_SHAPE`` the
+    saddle-point prefactor, up to ``GAMMA_MAX_SHAPE``; the names are closed and
+    locale-neutral, and a refusal message embeds one of them.
+
+    :param shape: the gamma shape argument (any positive float).
+    :returns: str — a region name such as ``"shape above 3900"``.
+
+    Example::
+
+        >>> from veridist.statistics._loggamma import shape_region
+        >>> shape_region(0.005)
+        'shape below 0.01'
+        >>> shape_region(4000.0)
+        'shape above 3900'
+    """
 
     low, saddle, large, limit = _REGION_BOUNDS
     if shape < low:
@@ -75,6 +92,7 @@ def shape_region(shape: float) -> str:
 
 
 def _nonconvergence(shape: float) -> LogProbabilityError:
+    """The typed non-convergence refusal for ``shape``, naming its region."""
     return LogProbabilityError(LogProbabilityErrorCode.GAMMA_NONCONVERGENCE, shape_region(shape))
 
 
@@ -83,7 +101,21 @@ def _log1pmx(delta: Any, log_ratio: Any) -> Any:
 
     Near zero a power series (no cancellation); for ``delta <= -0.5`` the form
     ``log(ratio) - ratio + 1`` from the logarithm itself, because ``delta`` rounded to
-    binary64 holds no information about a ratio near zero; ``log1p`` between.
+    binary64 holds no information about a ratio near zero; ``log1p`` between.  This is
+    what keeps the gamma deviance exact down to ratios of ``1e-300``.
+
+    :param delta: float64 array of ``ratio - 1``.
+    :param log_ratio: float64 array of ``log(ratio)`` for the same elements.
+    :returns: float64 array of ``log1p(delta) - delta``, element-wise.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.statistics._loggamma import _log1pmx
+        >>> delta = np.array([0.0, -0.5])
+        >>> log_ratio = np.array([-np.inf, np.log(0.5)])
+        >>> np.round(_log1pmx(delta, log_ratio), 6).tolist()
+        [0.0, -0.193147]
     """
 
     result = np.empty_like(delta)
@@ -108,7 +140,28 @@ def _log1pmx(delta: Any, log_ratio: Any) -> Any:
 def log_prefactor(shape: float, y: Any, log_y: Any) -> Any:
     """``-y + shape * log(y) - lgamma(shape)``; the saddle-point form for ``shape >= 8``.
 
-    ``log_y`` is the logarithm of the mathematical ``y``, which may have underflowed.
+    The logarithm of the gamma density prefactor ``exp(-y) y**shape / Gamma(shape)``
+    at ``y``, carried as a logarithm so a ratio far below the smallest binary64 keeps
+    a finite value.  For ``shape < SADDLE_POINT_SHAPE`` (8) the direct form; from
+    shape 8 the deviance form ``shape * log1p(delta) - delta``-style saddle expansion
+    around ``y = shape``, which cancels no larger term.  The design-record bound for
+    the kernels built on it is a scaled error of at most ``1e-12`` against 50-digit
+    ``mpmath`` (``tests/reference/test_log_probability_reference.py``).
+
+    :param shape: float — the gamma shape (any positive value; the form switches at 8).
+    :param y: float64 array — the argument ``y > 0`` (may itself have underflowed).
+    :param log_y: float64 array — the logarithm of the mathematical ``y``, which is
+        finite even where ``y`` has underflowed to zero.
+    :returns: float64 array — ``log`` of the prefactor, element-wise.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.statistics._loggamma import log_prefactor
+        >>> np.round(log_prefactor(1.0, np.array([1.0]), np.array([0.0])), 6).tolist()
+        [-1.0]
+        >>> np.round(log_prefactor(10.0, np.array([10.0]), np.log(np.array([10.0]))), 6).tolist()
+        [0.224023]
     """
 
     if shape < SADDLE_POINT_SHAPE:
@@ -122,7 +175,17 @@ def log_prefactor(shape: float, y: Any, log_y: Any) -> Any:
 def _series_sum(shape: float, y: Any, max_iterations: int) -> tuple[Any, int]:
     """``sum_{n>=0} y**n / (shape (shape + 1) ... (shape + n))`` per element, and the count.
 
-    Raises the typed non-convergence when an element has not converged in ``max_iterations``.
+    The power-series half of the regularised lower ratio ``P(shape, y)`` for
+    ``y < shape + 1``.  Converged elements leave the working set (lane compaction),
+    so one element never depends on another.
+
+    :param shape: the gamma shape (``0 < shape <= GAMMA_MAX_SHAPE``).
+    :param y: one-dimensional float64 array of arguments.
+    :param max_iterations: the iteration bound (``GAMMA_MAX_ITERATIONS``).
+    :returns: the pair ``(sum, iterations)`` — the per-element series sums and the
+        iteration count of the last active round.
+    :raises LogProbabilityError: ``GAMMA_NONCONVERGENCE`` when an element has not
+        converged in ``max_iterations`` iterations.
     """
 
     count = y.shape[0]
@@ -147,7 +210,20 @@ def _series_sum(shape: float, y: Any, max_iterations: int) -> tuple[Any, int]:
 
 
 def _fraction_value(shape: float, y: Any, max_iterations: int) -> tuple[Any, int]:
-    """``h`` with ``Q = exp(prefactor) * h`` by the modified Lentz fraction, per element."""
+    """``h`` with ``Q = exp(prefactor) * h`` by the modified Lentz fraction, per element.
+
+    The continued-fraction half of the regularised upper ratio ``Q(shape, y)`` for
+    ``y >= shape + 1``.  Converged elements leave the working set, so one element
+    never depends on another.
+
+    :param shape: the gamma shape (``0 < shape <= GAMMA_MAX_SHAPE``).
+    :param y: one-dimensional float64 array of arguments below ``_HUGE_ARGUMENT``.
+    :param max_iterations: the iteration bound (``GAMMA_MAX_ITERATIONS``).
+    :returns: the pair ``(h, iterations)`` — the per-element fraction values and the
+        iteration count of the last active round.
+    :raises LogProbabilityError: ``GAMMA_NONCONVERGENCE`` when an element has not
+        converged in ``max_iterations`` iterations.
+    """
 
     count = y.shape[0]
     result = np.empty(count)
@@ -180,7 +256,12 @@ def _fraction_value(shape: float, y: Any, max_iterations: int) -> tuple[Any, int
 
 
 def _sum_three(first: Any, second: Any, third: Any) -> Any:
-    """The three-term sum with its rounding errors carried (error-free transformations)."""
+    """The three-term sum with its rounding errors carried (error-free transformations).
+
+    ``first + second + third`` as if summed exactly: the TwoSum residuals of both
+    additions are added at the end, so the small-shape upper ratio keeps full
+    relative accuracy even where the terms span many orders of magnitude.
+    """
 
     partial = first + second
     virtual = partial - first
@@ -197,7 +278,13 @@ def _log_upper_small_shape(shape: float, y: Any, log_y: Any) -> Any:
     With ``g = y**shape / Gamma(shape + 1)`` and
     ``T = shape * sum((-y)**n / (n! (shape + n)))`` the lower ratio is ``g (1 + T)`` and
     ``Q = -(u + T + u T)`` for ``u = g - 1``, the second form from ``expm1`` so that a ``Q``
-    far below machine epsilon keeps its relative accuracy.
+    far below machine epsilon keeps its relative accuracy.  ``1 - P`` would cancel
+    entirely at these shapes; this expansion does not.
+
+    :param shape: the gamma shape below ``SMALL_SHAPE`` (0.01).
+    :param y: one-dimensional float64 array of arguments below ``shape + 1``.
+    :param log_y: the logarithm of the mathematical ``y``.
+    :returns: float64 array — ``log Q(shape, y)``.
     """
 
     exponent = shape * log_y - _lgamma_one_plus_small(shape)
@@ -216,11 +303,43 @@ def _log_upper_small_shape(shape: float, y: Any, log_y: Any) -> Any:
 def log_regularized_gamma(shape: float, y: Any, log_y: Any) -> tuple[Any, Any]:
     """``(log P(shape, y), log Q(shape, y))`` for ``0 < shape <= GAMMA_MAX_SHAPE``.
 
-    ``y`` and ``log_y`` are one-dimensional float64 arrays with ``log_y`` the logarithm of the
-    mathematical ``y`` (``y`` itself may have underflowed to zero or be infinite while
-    ``log_y`` is finite).  ``log_y = -inf`` is the point zero and ``log_y = +inf`` the point at
-    infinity.  The refusals are typed: a shape above ``GAMMA_MAX_SHAPE`` and an element that
-    does not converge within ``GAMMA_MAX_ITERATIONS`` iterations.
+    ``P`` and ``Q`` are the regularised lower and upper incomplete gamma ratios,
+    ``P + Q = 1``.  ``y`` and ``log_y`` are one-dimensional float64 arrays with
+    ``log_y`` the logarithm of the mathematical ``y`` (``y`` itself may have
+    underflowed to zero or be infinite while ``log_y`` is finite).  ``log_y = -inf``
+    is the point zero (``log P = -inf``, ``log Q = 0``) and ``log_y = +inf`` the point
+    at infinity (``log P = 0``, ``log Q = -inf``).
+
+    Below ``shape + 1`` the power series; at or above it the modified Lentz continued
+    fraction for ``Q``; below ``SMALL_SHAPE`` the upper ratio comes from the
+    small-shape expansion.  Every element is iterated on its own and a converged
+    element leaves the working set, so an element's result never depends on its
+    neighbours or position.  The reference bound is a scaled error of at most
+    ``1e-12`` against 50-digit ``mpmath``
+    (``tests/reference/test_log_probability_reference.py``); the exactness pins live
+    in ``tests/unit/test_log_probability_kernels.py``.
+
+    :param shape: float — the gamma shape; ``0 < shape <= GAMMA_MAX_SHAPE``.
+    :param y: one-dimensional float64 array of arguments (``y >= 0`` as a
+        mathematical value; ``y`` itself may be ``0`` or ``inf``).
+    :param log_y: one-dimensional float64 array of ``log(y)``, finite where ``y``
+        has underflowed; ``-inf``/``+inf`` mark the point zero / infinity.
+    :returns: the pair ``(log P, log Q)`` as float64 arrays of ``y``'s shape.
+    :raises LogProbabilityError: ``GAMMA_SHAPE_REFUSED`` when ``shape`` is above
+        ``GAMMA_MAX_SHAPE`` (before any work), ``GAMMA_NONCONVERGENCE`` when an
+        element does not converge within ``GAMMA_MAX_ITERATIONS`` iterations.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.statistics._loggamma import log_regularized_gamma
+        >>> lower, upper = log_regularized_gamma(1.0, np.array([1.0]), np.array([0.0]))
+        >>> np.round(lower, 6).tolist(), np.round(upper, 6).tolist()
+        ([-0.458675], [-1.0])
+        >>> log_regularized_gamma(4000.0, np.array([1.0]), np.array([0.0]))
+        Traceback (most recent call last):
+            ...
+        veridist.statistics._logerrors.LogProbabilityError: gamma_shape_refused (shape above 3900)
     """
 
     if shape > GAMMA_MAX_SHAPE:

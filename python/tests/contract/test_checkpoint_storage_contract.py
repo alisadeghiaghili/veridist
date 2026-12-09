@@ -226,14 +226,17 @@ class LockTimeoutTests(unittest.TestCase):
             path = Path(directory) / "checkpoint.sqlite3"
             SQLiteCheckpointStore.create(path, initial_record())
             elapsed = self.locked_swap_seconds(SQLiteCheckpointStore(path, timeout=0.05), path)
-        self.assertLess(elapsed, 2.5)
+        # The contract is "given up after the configured timeout", not "given up
+        # quickly": the bound is a hang detector, kept generous (100x the 0.05 s
+        # busy timeout) so scheduler latency on a loaded runner cannot flake it.
+        self.assertLess(elapsed, 5.0)
 
     def test_the_timeout_given_to_create_is_kept_by_the_returned_store(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "checkpoint.sqlite3"
             store = SQLiteCheckpointStore.create(path, initial_record(), timeout=0.05)
             elapsed = self.locked_swap_seconds(store, path)
-        self.assertLess(elapsed, 2.5)
+        self.assertLess(elapsed, 5.0)  # hang detector; see the sibling test
 
 
 class LostAcknowledgementTests(unittest.TestCase):

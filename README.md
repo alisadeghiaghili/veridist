@@ -17,6 +17,8 @@ Veridist is a Python library for **lifetime data and reliability analysis**. It 
 
 The name **Veridist** combines *verified* and *distribution*: distribution fitting designed for verification. It makes a calculation inspectable; it does not declare a model true simply because fitting completed.
 
+The repository root no longer packages anything: the frozen legacy DistFit Pro archive lives under [legacy/](legacy/), while veridist is built from [python/](python/) and installed from PyPI.
+
 Use Veridist today when you need to:
 
 - fit Exponential, Weibull-minimum, Lognormal, Gamma, Normal, or right-Gumbel models;

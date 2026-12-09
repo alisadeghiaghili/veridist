@@ -29,6 +29,7 @@ ArrayKernel: TypeAlias = Callable[[Any, Mapping[str, Any]], Any]
 
 
 def _numpy() -> Any:
+    """Import numpy, and only numpy: called only when an array argument is actually seen."""
     return import_module("numpy")
 
 
@@ -37,7 +38,28 @@ def coerce(value: object, name: str) -> Any:
 
     Only the numeric kind is checked here (integers and floats); booleans,
     complex numbers, strings and objects raise ``TypeError``.  Finiteness and
-    range are the caller's concern.
+    range are the caller's concern.  An ``OverflowError`` from an oversized real
+    becomes ``inf`` rather than an exception.
+
+    :param value: the operand — a real scalar, a 0-d array, or an array of reals.
+    :param name: the operand's name, used verbatim in the ``TypeError`` message.
+    :returns: a Python ``float`` for scalar-like input, else a float64 ndarray
+        (the input itself when it is already float64).
+    :raises TypeError: when ``value`` is a bool, a complex, a string, an object,
+        or any array whose dtype kind is not integer/unsigned/float.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.statistics._vectorized import coerce
+        >>> coerce(1, "x")
+        1.0
+        >>> coerce(np.array([1.5]), "x").tolist()
+        [1.5]
+        >>> coerce(True, "x")
+        Traceback (most recent call last):
+            ...
+        TypeError: x must be a real number or an array of real numbers
     """
 
     if is_real(value):
@@ -57,11 +79,29 @@ def coerce(value: object, name: str) -> Any:
 
 
 def _first_true(mask: Any) -> int:
+    """The flat index of the first ``True`` of a boolean mask (``argmax`` of its flatten)."""
     return int(mask.reshape(-1).argmax())
 
 
 def require_finite(array: Any, name: str) -> None:
-    """Raise ``ValueError`` naming the first non-finite element of ``array``."""
+    """Raise ``ValueError`` naming the first non-finite element of ``array``.
+
+    :param array: a float64 ndarray of operands.
+    :param name: the operand's name, used verbatim in the message.
+    :returns: ``None`` when every element is finite.
+    :raises ValueError: when any element is NaN or an infinity; the message names
+        the first invalid flat index.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.statistics._vectorized import require_finite
+        >>> require_finite(np.array([1.0, 2.0]), "x")
+        >>> require_finite(np.array([1.0, np.inf]), "x")
+        Traceback (most recent call last):
+            ...
+        ValueError: x must be finite (first invalid element at flat index 1)
+    """
 
     np = _numpy()
     bad = ~np.isfinite(array)
@@ -72,7 +112,24 @@ def require_finite(array: Any, name: str) -> None:
 
 
 def require_probability(array: Any, name: str) -> None:
-    """Raise ``ValueError`` naming the first element outside the open interval (0, 1)."""
+    """Raise ``ValueError`` naming the first element outside the open interval (0, 1).
+
+    :param array: a float64 ndarray of probabilities.
+    :param name: the operand's name, used verbatim in the message.
+    :returns: ``None`` when every element lies strictly between zero and one.
+    :raises ValueError: when any element is ``<= 0`` or ``>= 1`` (or NaN); the
+        message names the first invalid flat index.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.statistics._vectorized import require_probability
+        >>> try:
+        ...     require_probability(np.array([0.5, 1.5]), "q")
+        ... except ValueError as error:
+        ...     print(str(error).split(" (")[0])
+        q must be strictly between zero and one
+    """
 
     bad = ~((array > 0.0) & (array < 1.0))
     if bad.any():
@@ -88,6 +145,31 @@ def validated_parameters(spec: FamilySpec, parameters: Mapping[str, object]) -> 
     A scalar parameter is validated exactly as in the scalar operations.  An
     array parameter is validated element-wise, and the error names the
     parameter and the first invalid flat index of that array.
+
+    :param spec: the family's :class:`~veridist.families.registry.FamilySpec`.
+    :param parameters: the operand mapping; its keys must equal the canonical
+        parameter tuple exactly (no extras, no omissions).
+    :returns: dict mapping each canonical name to a validated ``float`` or
+        float64 ndarray (arrays are checked finite, and positive where the
+        parameter's role is ``ParameterRole.POSITIVE``).
+    :raises TypeError: when the keys differ from the canonical tuple, or a scalar
+        value is not a real number.
+    :raises ValueError: when a scalar value fails its role (finite, positive) or
+        an array element is non-finite or out of role; the message names the
+        first invalid flat index.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.families.registry import FAMILY_REGISTRY, FamilyId
+        >>> from veridist.statistics._vectorized import validated_parameters
+        >>> spec = FAMILY_REGISTRY.lookup(FamilyId.EXPONENTIAL)
+        >>> validated_parameters(spec, {"rate": 2.0})
+        {'rate': 2.0}
+        >>> validated_parameters(spec, {"rate": -1.0})
+        Traceback (most recent call last):
+            ...
+        ValueError: rate must be positive
     """
 
     names = tuple(parameter.name for parameter in spec.parameters)
@@ -118,13 +200,42 @@ def validated_parameters(spec: FamilySpec, parameters: Mapping[str, object]) -> 
 
 
 def is_scalar_call(point: object, parameters: Mapping[str, object]) -> bool:
-    """Return whether every operand is a Python float (so the scalar path applies)."""
+    """Return whether every operand is a Python float (so the scalar path applies).
+
+    :param point: the evaluation point operand.
+    :param parameters: the canonical parameter mapping.
+    :returns: ``True`` only when ``point`` and every parameter value is a Python
+        ``float``; ints, numpy scalars and arrays all take the array path.
+
+    Example::
+
+        >>> from veridist.statistics._vectorized import is_scalar_call
+        >>> is_scalar_call(1.0, {"rate": 2.0})
+        True
+        >>> is_scalar_call(1, {"rate": 2.0})
+        False
+    """
 
     return isinstance(point, float) and all(isinstance(v, float) for v in parameters.values())
 
 
 def broadcast(point: Any, parameters: Mapping[str, Any]) -> tuple[Any, dict[str, Any]]:
-    """Broadcast ``point`` and every parameter to one common shape (read-only views)."""
+    """Broadcast ``point`` and every parameter to one common shape (read-only views).
+
+    :param point: the evaluation point operand (array-like).
+    :param parameters: the canonical parameter mapping of array-like values.
+    :returns: the pair ``(point, parameters)`` — the broadcast views, with every
+        operand at the same shape and the parameter names preserved.
+    :raises ValueError: when the operands cannot be broadcast together.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.statistics._vectorized import broadcast
+        >>> point, params = broadcast(np.array([1.0, 2.0]), {"rate": 2.0})
+        >>> point.tolist(), params["rate"].tolist()
+        ([1.0, 2.0], [2.0, 2.0])
+    """
 
     np = _numpy()
     names = tuple(parameters)
@@ -136,7 +247,22 @@ def broadcast(point: Any, parameters: Mapping[str, Any]) -> tuple[Any, dict[str,
 
 
 def inside_support(support: Support, point: Any) -> Any:
-    """Return the boolean mask of points inside ``support`` (mirrors ``FamilySpec.contains``)."""
+    """Return the boolean mask of points inside ``support`` (mirrors ``FamilySpec.contains``).
+
+    :param support: the family's support convention.
+    :param point: a float64 ndarray of points.
+    :returns: boolean ndarray — ``True`` where ``x`` lies in the support: every
+        finite real for ``REAL_LINE``, ``x >= 0`` for ``NON_NEGATIVE``, ``x > 0``
+        for ``POSITIVE``.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.families.registry import Support
+        >>> from veridist.statistics._vectorized import inside_support
+        >>> inside_support(Support.NON_NEGATIVE, np.array([-1.0, 0.0, 2.0])).tolist()
+        [False, True, True]
+    """
 
     np = _numpy()
     if support is Support.REAL_LINE:
@@ -147,12 +273,32 @@ def inside_support(support: Support, point: Any) -> Any:
 
 
 def wrap_scalar(kernel: ScalarKernel, names: tuple[str, ...]) -> ArrayKernel:
-    """Evaluate a scalar kernel over broadcast arrays; the results equal the scalar path exactly."""
+    """Evaluate a scalar kernel over broadcast arrays; the results equal the scalar path exactly.
+
+    The family kernels without a numpy-native form (normal, lognormal, gamma) are
+    wrapped this way: ``numpy.frompyfunc`` maps the scalar kernel element by
+    element, so every result is bit-for-bit the scalar kernel's value.
+
+    :param kernel: the scalar kernel ``(point, {name: value}) -> value``.
+    :param names: the canonical parameter names, in the order the wrapper feeds
+        them positionally to the kernel.
+    :returns: an :data:`ArrayKernel` over broadcast arrays.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.statistics._vectorized import wrap_scalar
+        >>> kernel = wrap_scalar(lambda point, p: p["rate"] * point, ("rate",))
+        >>> kernel(np.array([1.0, 2.0]), {"rate": np.array([2.0, 3.0])}).tolist()
+        [2.0, 6.0]
+    """
 
     def apply(point: Any, parameters: Mapping[str, Any]) -> Any:
+        """Evaluate ``kernel`` element-wise over the broadcast operands."""
         np = _numpy()
 
         def element(value: float, *values: float) -> float:
+            """One scalar element: ``kernel`` at the point and its parameters."""
             return kernel(value, dict(zip(names, values, strict=True)))
 
         ufunc = np.frompyfunc(element, 1 + len(names), 1)
@@ -170,6 +316,22 @@ def finish_logpdf(spec: FamilySpec, point: Any, raw: Any) -> Any:
     Points outside the support give ``-inf``.  A point inside the support whose
     value is not finite (an overflowing intermediate) raises ``ArithmeticError``
     naming the first such flat index, like the scalar operation.
+
+    :param spec: the family's :class:`~veridist.families.registry.FamilySpec`.
+    :param point: the (already broadcast) points.
+    :param raw: the raw log-density values at those points.
+    :returns: float64 ndarray — ``raw`` inside the support, ``-inf`` outside.
+    :raises ArithmeticError: when a point inside the support has a non-finite raw
+        value; the message names the family and the first such flat index.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.families.registry import FAMILY_REGISTRY, FamilyId
+        >>> from veridist.statistics._vectorized import finish_logpdf
+        >>> spec = FAMILY_REGISTRY.lookup(FamilyId.EXPONENTIAL)
+        >>> finish_logpdf(spec, np.array([-1.0, 1.0]), np.array([-0.5, -2.0])).tolist()
+        [-inf, -2.0]
     """
 
     np = _numpy()
@@ -193,11 +355,20 @@ _LOG_TWO: Final = math.log(2.0)
 
 
 def _exponential_logpdf(x: Any, p: Mapping[str, Any]) -> Any:
+    """The exponential log-density ``log(rate) - rate * x`` (support handled by the caller)."""
     np = _numpy()
     return np.log(p["rate"]) - p["rate"] * x
 
 
 def _weibull_min_logpdf(x: Any, p: Mapping[str, Any]) -> Any:
+    """The Weibull-minimum log-density of ``x`` at ``(shape, scale)``.
+
+    ``log(shape / scale) + (shape - 1) log(x / scale) - (x / scale) ** shape``, with
+    ``log(x / scale)`` the exact near-scale difference where it is exact
+    (Sterbenz) and the ``frexp`` split elsewhere; ``expm1``/``log1p`` carry the
+    terms near the mode and the direct form far from it, mirroring the scalar
+    kernel bit for bit.
+    """
     np = _numpy()
     shape, scale = p["shape"], p["scale"]
     # ``(x - scale) / scale`` is exact in the numerator for ``scale/2 <= x <= 2*scale``
@@ -253,6 +424,12 @@ def _scaled_difference(x: Any, location: Any, scale: Any) -> Any:
 
 
 def _gumbel_right_logpdf(x: Any, p: Mapping[str, Any]) -> Any:
+    """The right-Gumbel log-density ``-log(scale) - z - exp(-z)`` at ``z = (x - location) / scale``.
+
+    ``z`` is the correctly rounded scaled difference (:func:`_scaled_difference`),
+    which the right tail is sensitive to in its last bit; ``expm1`` carries the
+    terms near ``z = 0`` and the direct form far from it.
+    """
     np = _numpy()
     scale = p["scale"]
     z = _scaled_difference(x, p["location"], scale)
@@ -262,46 +439,57 @@ def _gumbel_right_logpdf(x: Any, p: Mapping[str, Any]) -> Any:
 
 
 def _exponential_cdf(x: Any, p: Mapping[str, Any]) -> Any:
+    """The exponential cdf ``1 - exp(-rate * x)``, as ``-expm1(-rate * x)`` and clipped to
+    zero below the support."""
     np = _numpy()
     return np.where(x < 0.0, 0.0, -np.expm1(-p["rate"] * x))
 
 
 def _exponential_sf(x: Any, p: Mapping[str, Any]) -> Any:
+    """The exponential survival ``exp(-rate * x)``, clipped to one below the support."""
     np = _numpy()
     return np.where(x < 0.0, 1.0, np.exp(-p["rate"] * x))
 
 
 def _weibull_min_cdf(x: Any, p: Mapping[str, Any]) -> Any:
+    """The Weibull-minimum cdf ``1 - exp(-(x / scale) ** shape)``, as ``-expm1(...)`` and
+    zero at ``x <= 0``."""
     np = _numpy()
     return np.where(x <= 0.0, 0.0, -np.expm1(-((x / p["scale"]) ** p["shape"])))
 
 
 def _weibull_min_sf(x: Any, p: Mapping[str, Any]) -> Any:
+    """The Weibull-minimum survival ``exp(-(x / scale) ** shape)``, one at ``x <= 0``."""
     np = _numpy()
     return np.where(x <= 0.0, 1.0, np.exp(-((x / p["scale"]) ** p["shape"])))
 
 
 def _gumbel_right_cdf(x: Any, p: Mapping[str, Any]) -> Any:
+    """The right-Gumbel cdf ``exp(-exp(-(x - location) / scale))``."""
     np = _numpy()
     return np.exp(-np.exp(-(x - p["location"]) / p["scale"]))
 
 
 def _gumbel_right_sf(x: Any, p: Mapping[str, Any]) -> Any:
+    """The right-Gumbel survival ``1 - exp(-exp(-(x - location) / scale))``, as ``-expm1(...)``."""
     np = _numpy()
     return -np.expm1(-np.exp(-(x - p["location"]) / p["scale"]))
 
 
 def _exponential_ppf(q: Any, p: Mapping[str, Any]) -> Any:
+    """The exponential quantile ``-log1p(-q) / rate`` at probability ``q``."""
     np = _numpy()
     return -np.log1p(-q) / p["rate"]
 
 
 def _weibull_min_ppf(q: Any, p: Mapping[str, Any]) -> Any:
+    """The Weibull-minimum quantile ``scale * (-log1p(-q)) ** (1 / shape)`` at ``q``."""
     np = _numpy()
     return p["scale"] * (-np.log1p(-q)) ** (1.0 / p["shape"])
 
 
 def _gumbel_right_ppf(q: Any, p: Mapping[str, Any]) -> Any:
+    """The right-Gumbel quantile ``location - scale * log(-log(q))`` at ``q``."""
     np = _numpy()
     return p["location"] - p["scale"] * np.log(-np.log(q))
 

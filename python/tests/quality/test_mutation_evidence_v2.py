@@ -104,10 +104,35 @@ class MutationEvidenceV2Contracts(unittest.TestCase):
                     check_mutation_evidence.load_json(source)
 
     def test_schema_v4_is_explicit_and_rejects_legacy_self_consistent_evidence(self) -> None:
-        self.assertIn("SCHEMA_VERSION = 4", CHECKER.read_text(encoding="utf-8"))
-        runner = (PYTHON_ROOT / "tools" / "run_mutation.py").read_text(encoding="utf-8")
-        self.assertEqual(runner.count('"schema_version": 4'), 2)
-        self.assertNotIn('"schema_version": 2', runner)
+        sys.path.insert(0, str(PYTHON_ROOT / "tools"))
+        import check_mutation_evidence
+        import mutation_evidence
+        import run_mutation
+
+        from tests.quality import test_mutation_evidence
+
+        # The version constants the tools share, asserted by import rather than
+        # by source text, so a refactor that renames nothing cannot fake them.
+        self.assertEqual(check_mutation_evidence.SCHEMA_VERSION, 4)
+        self.assertEqual(mutation_evidence.SCHEMA_VERSION, 4)
+
+        # The runner's incomplete-evidence artifact is produced by its real
+        # publish function and carries the current schema version.
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "evidence.json"
+            run_mutation.publish_diagnostic(output, RuntimeError("simulated start failure"))
+            incomplete = loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(incomplete["schema_version"], 4)
+        self.assertEqual(incomplete["state"], "incomplete")
+
+        # The checker rejects legacy-schema evidence behaviorally: the accepted
+        # fixture, re-stamped to the legacy version, is refused even though it
+        # stays internally self-consistent.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            payload = test_mutation_evidence.fixture(root)
+            payload["schema_version"] = 2
+            self.assertNotEqual(test_mutation_evidence.check(root, payload).returncode, 0)
 
     def test_official_mutmut_status_mapping_is_complete_and_not_caller_controlled(self) -> None:
         sys.path.insert(0, str(PYTHON_ROOT / "tools"))
@@ -152,20 +177,70 @@ class MutationEvidenceV2Contracts(unittest.TestCase):
             self.assertIn("--mutants-root", result.stderr)
 
     def test_runner_provenance_contracts_are_present(self) -> None:
-        runner = (PYTHON_ROOT / "tools" / "run_mutation.py").read_text(encoding="utf-8")
-        required_terms = (
-            "--mutmut-wheel",
-            "git status --porcelain",
-            "input_digest",
-            "baseline",
-            "mutation",
-            '"also_copy": [',
-            '"src/veridist/reporting",',
-            '"pytest_selection": list(MUTATION_TEST_SELECTION)',
+        sys.path.insert(0, str(PYTHON_ROOT / "tools"))
+        import run_mutation
+
+        from tests.quality import test_mutation_evidence
+
+        # The CLI surface, from the runner's own argument parser instead of its
+        # source text.
+        help_result = subprocess.run(
+            [sys.executable, str(PYTHON_ROOT / "tools" / "run_mutation.py"), "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
         )
-        for required in required_terms:
-            with self.subTest(required=required):
-                self.assertIn(required, runner)
+        self.assertEqual(help_result.returncode, 0, help_result.stderr)
+        for flag in (
+            "--project-root",
+            "--shard",
+            "--output",
+            "--mutmut-wheel",
+            "--mutants-root",
+            "--logs-dir",
+        ):
+            with self.subTest(flag=flag):
+                self.assertIn(flag, help_result.stdout)
+
+        # The clean-tree binding (the old "git status --porcelain" text pin): a
+        # fresh repository passes and returns its HEAD; a dirty one is refused.
+        with tempfile.TemporaryDirectory() as temporary:
+            repository = Path(temporary)
+            subprocess.run(["git", "init", "-q"], cwd=repository, check=True)
+            (repository / "tracked.txt").write_text("x\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repository, check=True)
+            subprocess.run(
+                [
+                    "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                    "commit", "-q", "-m", "fixture",
+                ],
+                cwd=repository,
+                check=True,
+            )
+            head = run_mutation.git(repository, "rev-parse", "HEAD")
+            self.assertEqual(run_mutation.ensure_clean_tree(repository), head)
+            (repository / "tracked.txt").write_text("y\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                run_mutation.ensure_clean_tree(repository)
+
+        # The evidence payload's provenance keys are validated by the checker:
+        # a non-string input_digest and a missing baseline/mutation section on
+        # the accepted fixture are each refused.  (The digest VALUE binding to
+        # the real tree is enforced on the non-fixture path, where the checker
+        # recomputes it; fixture mode enforces the shape.)
+        for name in ("input_digest", "baseline", "mutation"):
+            with self.subTest(key=name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                payload = test_mutation_evidence.fixture(root)
+                if name == "input_digest":
+                    payload["provenance"]["input_digest"] = 42  # type: ignore[index]
+                else:
+                    payload.pop(name)
+                self.assertNotEqual(test_mutation_evidence.check(root, payload).returncode, 0)
+
+        # The mutmut configuration keys (also_copy, pytest_selection) are pinned
+        # behaviorally by
+        # test_mutmut_configuration_requires_exact_tools_copy_and_rejects_extra_options.
 
     def test_raw_cache_validation_requires_exact_meta_schema(self) -> None:
         sys.path.insert(0, str(PYTHON_ROOT / "tools"))
@@ -301,8 +376,17 @@ class MutationEvidenceV2Contracts(unittest.TestCase):
                 self.assertNotEqual(test_mutation_evidence.check(root, payload).returncode, 0)
 
     def test_checker_requires_logs_root_for_non_fixture_evidence(self) -> None:
-        checker = CHECKER.read_text(encoding="utf-8")
-        self.assertIn("--logs-root", checker)
+        # The checker's own argument parser exposes the flag that non-fixture
+        # evidence requires; the refusal path for evidence without the raw cache
+        # is exercised by test_checker_requires_raw_cache_for_non_fixture_evidence.
+        result = subprocess.run(
+            [sys.executable, str(CHECKER), "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--logs-root", result.stdout)
 
     def test_input_manifest_is_tracked_and_excludes_cache_artifacts(self) -> None:
         sys.path.insert(0, str(PYTHON_ROOT / "tools"))
@@ -352,12 +436,39 @@ class MutationEvidenceV2Contracts(unittest.TestCase):
                 mutation_evidence.input_files(root)
 
     def test_portable_runner_commands_and_relative_logs_are_contractual(self) -> None:
+        # The log-path relativisation is behavioral: run_logged stores the log
+        # relative to the logs root, whatever the command was.
+        sys.path.insert(0, str(PYTHON_ROOT / "tools"))
+        import run_mutation
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            logs_root = root / "logs"
+            log_path = logs_root / "nested" / "run.log"
+            record = run_mutation.run_logged(
+                ["python", "-m", "pytest", "tests"],
+                [sys.executable, "-c", ""],
+                root,
+                log_path,
+                logs_root,
+            )
+        self.assertEqual(record["state"], "passed")
+        self.assertEqual(record["log_path"], "nested/run.log")
+        self.assertEqual(len(record["log_sha256"]), 64)
+
+        # The two command lists name how the runner invokes the baseline suite
+        # and mutmut.  They have no behavioral surface short of a full mutation
+        # run (which needs the pinned mutmut wheel on Linux), so they stay
+        # pinned as source text: the portability contract is the text itself.
         runner = (PYTHON_ROOT / "tools" / "run_mutation.py").read_text(encoding="utf-8")
         self.assertIn('["python", "-m", "pytest", "tests"]', runner)
         self.assertIn('["mutmut", "run"]', runner)
-        self.assertIn("relative_to(logs_root)", runner)
 
     def test_runner_handles_not_run_mutation_without_exit_code_access(self) -> None:
+        # This guards a state-machine rule inside the evidence export (a
+        # baseline that never ran must not be compared by exit code).  The rule
+        # is only observable through a full mutation run, so it stays pinned as
+        # source text until a fixture-level export test exists.
         runner = (PYTHON_ROOT / "tools" / "run_mutation.py").read_text(encoding="utf-8")
         self.assertIn('baseline["state"] == "passed"', runner)
         self.assertNotIn('baseline["exit_code"] == mutation["exit_code"]', runner)

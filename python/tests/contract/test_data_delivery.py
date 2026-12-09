@@ -619,8 +619,13 @@ class BoundedBufferContractTests(unittest.TestCase):
         elapsed = time.perf_counter() - started
 
         self.assertEqual(caught.exception.code, "BUFFER_TIMEOUT")
+        # The lower bound proves the whole timeout was waited; the upper bound
+        # proves put() returns on the timeout instead of hanging.  It is kept
+        # generous (20x the timeout): under a loaded runner scheduler latency,
+        # not the buffer, decides the elapsed time, and the conftest watchdog
+        # is the real hang protection (it cancels and exits the process).
         self.assertGreaterEqual(elapsed, 0.045)
-        self.assertLess(elapsed, 0.45)
+        self.assertLess(elapsed, 1.0)
         self.assertEqual(buffer.waiting_producers, 0)
         self.assertEqual(buffer.inflight_bytes, 4)
         self.assertEqual(buffer.queued_chunks, 1)
@@ -651,7 +656,11 @@ class BoundedBufferContractTests(unittest.TestCase):
             released_at = time.perf_counter()
             first.release()
             self.assertTrue(finished.wait(1.0))
-            self.assertLess(time.perf_counter() - released_at, 0.9)
+            # Prompt, not instantaneous: the bound stays under the 2.0 s put
+            # timeout (past it the put would raise BUFFER_TIMEOUT and the
+            # assertion below could not pass anyway) but tolerates a loaded
+            # runner's scheduler latency between the release and the wake-up.
+            self.assertLess(time.perf_counter() - released_at, 1.5)
             self.assertEqual(errors, [])
             self.assertEqual(buffer.inflight_bytes, 4)
             self.assertIs(bounded_buffer_call(buffer, lambda: buffer.get(timeout=0.1)), second)

@@ -1,4 +1,26 @@
-"""One-pass source-to-family execution orchestration."""
+"""One-pass source-to-family execution orchestration.
+
+This module turns a single sequential source pass into a closed fit result.
+:func:`fit_exponential_source` drives one
+:class:`~veridist.adapters.csv_lifetimes.CsvLifetimeAdapter` through delivery
+validation, bounded buffering and the exponential reduction, and returns an
+:class:`ExponentialSourceFitResult` whose execution report records provenance,
+coverage and mutation status without ever leaking the source path;
+:func:`fit_exponential_csv` is the same single pass constructed from a CSV
+file, schema, source id and byte limits.
+
+The checkpointed CSV entry points reduce through a durable
+:class:`~veridist.engine.checkpoint.CheckpointStore` one pure
+compare-and-swap transition at a time: :func:`fit_exponential_checkpointed_chunks`
+over caller-supplied canonical JSON chunks, and
+:func:`fit_exponential_checkpointed_csv` over a strict CSV file. An
+interrupted run resumes from the committed row cursor instead of re-reading
+the source, and resume safety is contractual -- the store records the source
+id, source schema and a SHA-256 content revision, and every resume
+revalidates all of them (plus the reducer identity) before touching the file.
+:func:`create_checkpointed_csv_store` builds a store contracted to one CSV
+file, source id and reducer, hashing the file's current digest once.
+"""
 
 from __future__ import annotations
 
@@ -100,12 +122,34 @@ def _hash_file_sha256(path: Path) -> str:
 
 @dataclass(frozen=True, slots=True)
 class ExponentialSourceFitResult:
-    """Closed result shape for a completed fit or a failed execution."""
+    """Closed result shape for a completed fit or a failed execution.
+
+    The two fields are one contract, not two independent facts: ``fit`` is
+    present exactly when ``execution.outcome`` is a
+    :class:`~veridist.engine.outcome.CompleteOutcome`, and absent exactly when
+    the outcome records a failure. The execution report carries the full
+    provenance (source, execution plan, estimator, RNG policy, checkpoint
+    status) with every string redacted or hashed -- never a path, a raw cell
+    or a source hash that is not available.
+
+    :param fit: the :class:`~veridist.families.exponential.ExponentialFit`
+        when the execution completed, otherwise ``None``.
+    :param execution: the execution report describing how the pass ran, what
+        it covered and what it refused.
+    :raises TypeError: when ``execution`` is not an exact ``ExecutionReport``.
+    :raises ValueError: when ``fit``'s presence does not match the execution
+        outcome (a complete outcome without a fit, or a failure with one).
+
+    Constructing one directly means assembling an ``ExecutionReport`` by hand;
+    see :func:`fit_exponential_csv` for a working example of a produced
+    result.
+    """
 
     fit: ExponentialFit | None
     execution: ExecutionReport
 
     def __post_init__(self) -> None:
+        """Enforce the exact-type and fit/outcome agreement above."""
         if type(self.execution) is not ExecutionReport:
             raise TypeError("execution must be ExecutionReport")
         if (self.fit is not None) is not isinstance(self.execution.outcome, CompleteOutcome):
@@ -114,12 +158,38 @@ class ExponentialSourceFitResult:
 
 @dataclass(frozen=True, slots=True)
 class CheckpointedCsvFitResult:
-    """Result of a resumable CSV reduction without exposing checkpoint state."""
+    """Result of a resumable CSV reduction without exposing checkpoint state.
+
+    ``code`` is ``"COMPLETE"`` exactly when the whole file was reduced and
+    ``fit`` carries the exponential fit; every other code is a typed refusal
+    or interruption (``"CANCELLED"``, ``"SOURCE_REVISION_MISMATCH"``,
+    ``"SOURCE_ID_MISMATCH"``, ``"SOURCE_SCHEMA_MISMATCH"``,
+    ``"REDUCER_MISMATCH"``, ``"ACCUMULATOR_SCHEMA_MISMATCH"``,
+    ``"CHECKPOINT_CHECKSUM_MISMATCH"``, ``"SOURCE_OPEN_FAILED"``,
+    ``"RANGE_MISMATCH"`` or an engine failure code) and ``fit`` is ``None``.
+    No checkpoint cursor, generation or raw state ever crosses this boundary.
+
+    :param code: the outcome code; a non-empty string, ``"COMPLETE"`` or one
+        of the typed refusals above.
+    :param fit: the fit when and only when ``code == "COMPLETE"``.
+    :raises ValueError: when ``code`` is empty, or ``fit``'s presence does not
+        match the code.
+
+    Example::
+
+        >>> from veridist.execution import CheckpointedCsvFitResult
+        >>> try:
+        ...     CheckpointedCsvFitResult("COMPLETE", None)
+        ... except ValueError as error:
+        ...     print(error)
+        a complete reduction must contain a fit result
+    """
 
     code: str
     fit: ExponentialFit | None
 
     def __post_init__(self) -> None:
+        """Enforce the code/fit agreement above."""
         if not self.code:
             raise ValueError("code must be non-empty")
         if self.code == "COMPLETE" and self.fit is None:
@@ -129,7 +199,56 @@ class CheckpointedCsvFitResult:
 
 
 def fit_exponential_source(adapter: object) -> ExponentialSourceFitResult:
-    """Fit the exponential vertical through exactly one sequential source pass."""
+    """Fit the exponential vertical through exactly one sequential source pass.
+
+    The adapter is acquired once: delivery validation checks every chunk
+    envelope against the source id, a bounded buffer leases one payload at a
+    time to the reducer, and the terminal record count the adapter recorded
+    while parsing through EOF is compared against what actually reached
+    delivery, so a chunk silently lost in between fails the run instead of
+    being double-counted or dropped. The source is read with spooling disabled
+    and a single allowed pass; a second acquisition is refused by the
+    adapter's own pass enforcer.
+
+    Failures are captured, not raised: the returned result's execution report
+    classifies the outcome (complete or failed with stage, code and redacted
+    reason) and records the source's mutation status as verified unchanged
+    only when the adapter's before/after identity snapshots agree.
+
+    :param adapter: an exact :class:`~veridist.adapters.csv_lifetimes.CsvLifetimeAdapter`.
+    :returns: an :class:`ExponentialSourceFitResult` whose ``fit`` is present
+        exactly when the outcome is complete.
+    :raises TypeError: when ``adapter`` is not an exact ``CsvLifetimeAdapter``.
+    :raises EngineContractError: only for failures the single-pass contract
+        cannot absorb (the adapter's own typed failures are classified into
+        the result instead).
+
+    Example::
+
+        >>> import tempfile
+        >>> from pathlib import Path
+        >>> from veridist.adapters.csv_lifetimes import (
+        ...     CsvLifetimeAdapter,
+        ...     CsvLifetimeLimits,
+        ...     CsvLifetimeSchema,
+        ... )
+        >>> from veridist.engine.provenance import PublicSourceId
+        >>> from veridist.execution import fit_exponential_source
+        >>> with tempfile.TemporaryDirectory() as directory:
+        ...     path = Path(directory) / "lifetimes.csv"
+        ...     _ = path.write_text("time,event_observed\\n1,1\\n1,0\\n", encoding="utf-8")
+        ...     adapter = CsvLifetimeAdapter(
+        ...         path,
+        ...         CsvLifetimeSchema("time", "event_observed"),
+        ...         PublicSourceId("src_0123456789abcdef0123456789abcdef"),
+        ...         CsvLifetimeLimits(4096, 4096),
+        ...     )
+        ...     result = fit_exponential_source(adapter)
+        >>> result.fit.rate
+        0.5
+        >>> result.execution.provenance.execution.passes.actual_pass_count
+        1
+    """
 
     if type(adapter) is not CsvLifetimeAdapter:
         raise TypeError("adapter must be CsvLifetimeAdapter")
@@ -248,7 +367,48 @@ def fit_exponential_csv(
     source_id: PublicSourceId,
     limits: CsvLifetimeLimits,
 ) -> ExponentialSourceFitResult:
-    """Construct the strict CSV adapter and execute its single allowed pass."""
+    """Construct the strict CSV adapter and execute its single allowed pass.
+
+    This is the whole single-pass CSV vertical in one call: the file is read
+    exactly once under the declared column schema and retained-byte limits,
+    every failure is classified into the returned execution report instead of
+    raised, and the source is identified only by the opaque ``source_id``
+    pseudonym -- the path never enters the result.
+
+    :param path: the CSV file to fit; a ``pathlib.Path``, ``str`` or
+        ``os.PathLike[str]``.
+    :param schema: the exact two column names the file must declare
+        (:class:`~veridist.adapters.csv_lifetimes.CsvLifetimeSchema`).
+    :param source_id: the opaque ``src_`` pseudonym identifying the source
+        (:class:`~veridist.engine.provenance.PublicSourceId`).
+    :param limits: the retained-payload byte limits for sequential delivery
+        (:class:`~veridist.adapters.csv_lifetimes.CsvLifetimeLimits`).
+    :returns: an :class:`ExponentialSourceFitResult`; ``fit`` is present
+        exactly when the execution completed.
+    :raises TypeError: when ``schema``, ``source_id`` or ``limits`` are not
+        their exact types (the adapter refuses subclasses and lookalikes).
+
+    Example::
+
+        >>> import tempfile
+        >>> from pathlib import Path
+        >>> import veridist
+        >>> with tempfile.TemporaryDirectory() as directory:
+        ...     source = Path(directory) / "lifetimes.csv"
+        ...     _ = source.write_text("time,event_observed\\n1,1\\n1,0\\n", encoding="utf-8")
+        ...     result = veridist.fit_exponential_csv(
+        ...         source,
+        ...         schema=veridist.CsvLifetimeSchema("time", "event_observed"),
+        ...         source_id=veridist.PublicSourceId(
+        ...             "src_0123456789abcdef0123456789abcdef"
+        ...         ),
+        ...         limits=veridist.CsvLifetimeLimits(4096, 4096),
+        ...     )
+        >>> result.fit.rate
+        0.5
+        >>> result.fit.observation_count
+        2
+    """
 
     return fit_exponential_source(CsvLifetimeAdapter(path, schema, source_id, limits))
 
@@ -281,6 +441,69 @@ def fit_exponential_checkpointed_chunks(
     The store is read for the first chunk only; later chunks reuse the record
     returned by this call's own last commit, and each commit re-reads and
     revalidates the store at the compare-and-swap boundary.
+
+    :param store: a :class:`~veridist.engine.checkpoint.CheckpointStore`
+        initialized for the same source/reducer contract (see
+        :func:`create_checkpointed_csv_store`).
+    :param source_revision: the revision string the store and the caller agree
+        on; a mismatch against the store's recorded revision is rejected at
+        the CAS boundary.
+    :param chunks: an iterable of canonical JSON lifetime chunks, each
+        ``bytes`` or an ``(row_start, payload)`` tuple.
+    :returns: the :class:`~veridist.families.exponential.ExponentialFit`
+        decoded from the store's final reduction state.
+    :raises TypeError: when ``chunks`` is not iterable, or an item is neither
+        ``bytes`` nor a two-element ``(int, bytes)`` tuple with a non-bool
+        ``row_start``.
+    :raises ValueError: when a chunk payload does not decode to a JSON array.
+    :raises EngineContractError: (``RANGE_MISMATCH``) when an offset-form
+        chunk's range neither replays the committed prefix nor starts exactly
+        at the checkpoint cursor.
+    :raises DeprecationWarning: once per call when any bare-``bytes`` chunk is
+        passed.
+
+    Example::
+
+        >>> import tempfile
+        >>> from pathlib import Path
+        >>> from veridist import fit_exponential_checkpointed_chunks
+        >>> from veridist.engine import CheckpointRecord, SQLiteCheckpointStore
+        >>> with tempfile.TemporaryDirectory() as directory:
+        ...     store = SQLiteCheckpointStore.create(
+        ...         Path(directory) / "state.sqlite3",
+        ...         CheckpointRecord.create(
+        ...             format_version=1,
+        ...             source_id="demo-source",
+        ...             source_schema="exponential-v1",
+        ...             source_revision="demo-revision-1",
+        ...             reducer_id="exponential-reduction-v1",
+        ...             accumulator_schema="exponential-reduction-v1",
+        ...             plan_digest="d" * 64,
+        ...             cursor=0,
+        ...             committed_ranges=(),
+        ...             generation=0,
+        ...             operation_token=None,
+        ...             operation_digest=None,
+        ...             state=(
+        ...                 b'{"compensation":"0x0.0p+0","event_count":0,'
+        ...                 b'"observation_count":0,"total_time":"0x0.0p+0"}'
+        ...             ),
+        ...         ),
+        ...     )
+        ...     fit = fit_exponential_checkpointed_chunks(
+        ...         store=store,
+        ...         source_revision="demo-revision-1",
+        ...         chunks=((0, b"[[1.5,true]]"), (1, b"[[2.25,false]]")),
+        ...     )
+        ...     replayed = fit_exponential_checkpointed_chunks(
+        ...         store=SQLiteCheckpointStore(Path(directory) / "state.sqlite3"),
+        ...         source_revision="demo-revision-1",
+        ...         chunks=((0, b"[[1.5,true]]"),),
+        ...     )
+        >>> fit.observation_count, fit.event_count
+        (2, 1)
+        >>> replayed.observation_count
+        2
     """
 
     if not isinstance(chunks, Iterable):
@@ -413,11 +636,68 @@ def fit_exponential_checkpointed_csv(
     revalidates the store at the compare-and-swap boundary, so a writer that
     advanced the checkpoint in between is reported (`RANGE_MISMATCH`,
     `SOURCE_REVISION_MISMATCH`, or `CHECKPOINT_CONFLICT`), never merged.
+
+    :param path: the CSV file to reduce; a ``pathlib.Path``, ``str`` or
+        ``os.PathLike[str]``.
+    :param schema: the exact two column names the file must declare.
+    :param source_id: the opaque ``src_`` pseudonym identifying the source.
+    :param limits: the retained-payload byte limits for sequential delivery;
+        the adapter runs with at least a 2048-byte chunk regardless.
+    :param store: the durable checkpoint store contracted to this file.
+    :param source_revision: the file's current SHA-256 digest (lowercase hex)
+        as recorded by :func:`create_checkpointed_csv_store`.
+    :param cancel: an optional callable consulted with the next row cursor
+        before each row is batched; when it returns ``True`` the preceding
+        batch prefix is committed and the call returns ``"CANCELLED"``.
+    :returns: a :class:`CheckpointedCsvFitResult` -- ``"COMPLETE"`` with the
+        fit, or a typed refusal/interruption code with ``fit`` ``None``.
+    :raises TypeError: when ``path`` is not a path-like, or ``schema``,
+        ``source_id``, ``limits`` are not their exact types, or ``cancel`` is
+        neither callable nor ``None``.
+
+    Example::
+
+        >>> import hashlib
+        >>> import tempfile
+        >>> from pathlib import Path
+        >>> from veridist import (
+        ...     CsvLifetimeLimits,
+        ...     CsvLifetimeSchema,
+        ...     create_checkpointed_csv_store,
+        ...     fit_exponential_checkpointed_csv,
+        ... )
+        >>> from veridist.engine import SQLiteCheckpointStore
+        >>> from veridist.engine.provenance import PublicSourceId
+        >>> source_id = PublicSourceId("src_0123456789abcdef0123456789abcdef")
+        >>> with tempfile.TemporaryDirectory() as directory:
+        ...     csv_path = Path(directory) / "lifetimes.csv"
+        ...     _ = csv_path.write_text("time,event_observed\\n1,1\\n3,0\\n", encoding="utf-8")
+        ...     revision = hashlib.sha256(csv_path.read_bytes()).hexdigest()
+        ...     schema = CsvLifetimeSchema("time", "event_observed")
+        ...     limits = CsvLifetimeLimits(4096, 4096)
+        ...     store = create_checkpointed_csv_store(
+        ...         Path(directory) / "state.sqlite3", csv_path=csv_path, source_id=source_id
+        ...     )
+        ...     cancelled = fit_exponential_checkpointed_csv(
+        ...         path=csv_path, schema=schema, source_id=source_id, limits=limits,
+        ...         store=store, source_revision=revision, cancel=lambda cursor: cursor >= 1,
+        ...     )
+        ...     resumed = fit_exponential_checkpointed_csv(
+        ...         path=csv_path, schema=schema, source_id=source_id, limits=limits,
+        ...         store=SQLiteCheckpointStore(Path(directory) / "state.sqlite3"),
+        ...         source_revision=revision, cancel=None,
+        ...     )
+        >>> cancelled.code
+        'CANCELLED'
+        >>> resumed.code
+        'COMPLETE'
+        >>> resumed.fit.rate
+        0.25
     """
 
     if isinstance(path, Path):
         pass
-    elif isinstance(path, (str, os.PathLike)):
+    elif isinstance(path, str | os.PathLike):
         path = Path(path)
     else:
         raise TypeError("path must be a pathlib.Path, str, or os.PathLike[str]")
@@ -537,11 +817,47 @@ def create_checkpointed_csv_store(
     call and rejects the resume with `SOURCE_REVISION_MISMATCH` if it no
     longer matches. Callers no longer hand-write the checkpoint record
     themselves.
+
+    The record written into the store binds the ``source_id`` pseudonym, the
+    ``csv-lifetime-v1`` source schema, this reducer's identity and accumulator
+    schema, and the fixed plan digest, with a cursor of zero and the empty
+    reduction state -- so the first resume starts from a contract-complete
+    store rather than a hand-assembled one.
+
+    :param store_path: where the SQLite checkpoint file is created.
+    :param csv_path: the CSV file whose current digest becomes the recorded
+        ``source_revision``.
+    :param source_id: the opaque ``src_`` pseudonym the store will be
+        contracted to.
+    :returns: a :class:`~veridist.engine.checkpoint.SQLiteCheckpointStore`
+        ready for :func:`fit_exponential_checkpointed_csv`.
+    :raises TypeError: when ``csv_path`` is not path-like, or ``source_id`` is
+        not an exact ``PublicSourceId``.
+    :raises OSError: when the CSV file cannot be read to hash it, or the
+        store cannot be created at ``store_path``.
+
+    Example::
+
+        >>> import tempfile
+        >>> from pathlib import Path
+        >>> from veridist.engine.provenance import PublicSourceId
+        >>> from veridist.execution import create_checkpointed_csv_store
+        >>> with tempfile.TemporaryDirectory() as directory:
+        ...     csv_path = Path(directory) / "lifetimes.csv"
+        ...     _ = csv_path.write_text("time,event_observed\\n1,1\\n", encoding="utf-8")
+        ...     store = create_checkpointed_csv_store(
+        ...         Path(directory) / "state.sqlite3",
+        ...         csv_path=csv_path,
+        ...         source_id=PublicSourceId("src_0123456789abcdef0123456789abcdef"),
+        ...     )
+        ...     cursor = store.read().cursor
+        >>> cursor
+        0
     """
 
     if isinstance(csv_path, Path):
         pass
-    elif isinstance(csv_path, (str, os.PathLike)):
+    elif isinstance(csv_path, str | os.PathLike):
         csv_path = Path(csv_path)
     else:
         raise TypeError("csv_path must be a pathlib.Path, str, or os.PathLike[str]")
@@ -574,6 +890,18 @@ def _provenance(
     buffer: BoundedChunkBuffer,
     mutation: SourceMutationStatus,
 ) -> ExecutionProvenance:
+    """Snapshot the full execution provenance for one single-pass CSV run.
+
+    :param adapter: the source adapter whose id and pass enforcer are recorded.
+    :param plan: the execution plan the run was built under.
+    :param passes: the adapter's own pass enforcer, so the recorded count is
+        what the source really did.
+    :param buffer: the bounded chunk buffer, for its delivery observation.
+    :param mutation: the source's before/after identity verification status.
+    :returns: an :class:`ExecutionProvenance` with a fresh random ``run_id``,
+        the CSV adapter kind, no randomness (the estimator is a closed-form
+        MLE), no spool and no checkpoint.
+    """
     return ExecutionProvenance(
         schema_version="1",
         run_id=f"run_{secrets.token_hex(16)}",

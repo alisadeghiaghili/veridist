@@ -455,13 +455,13 @@ class LognormalEstimateTests(unittest.TestCase):
             LognormalFitFailure(LognormalFitFailureCode.EMPTY_SAMPLE, 0, 0, 0),
         )
 
-    def test_identical_values_are_optimizer_exhausted_like_the_in_memory_fit(self) -> None:
+    def test_identical_values_are_degenerate_like_the_in_memory_fit(self) -> None:
         for values in ([2.0], [2.0] * 10, [0.1] * 3, [7.5, 7.5]):
             with self.subTest(count=len(values)):
                 self.assertEqual(
                     fit_lognormal_state(folded(LognormalState, values)),
                     LognormalFitFailure(
-                        LognormalFitFailureCode.OPTIMIZER_EXHAUSTED, len(values), len(values), 0
+                        LognormalFitFailureCode.DEGENERATE_SAMPLE, len(values), len(values), 0
                     ),
                 )
 

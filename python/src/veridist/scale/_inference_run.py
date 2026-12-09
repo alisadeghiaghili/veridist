@@ -47,7 +47,15 @@ INFERENCE_JOB_PREFIX: Final = "inference"
 
 @dataclass(frozen=True, slots=True)
 class InferenceOptions:
-    """The validated arguments every inference entry point takes besides its own."""
+    """The validated arguments every inference entry point takes besides its own.
+
+    ``max_rows`` the rows of one batch, ``budget`` the inference pass budget — its
+    own, separate from the ``pass_budget`` of the fit — ``spool`` the spool policy
+    or ``None``, ``executor`` the resolved executor or ``None`` (the partitions of
+    every pass are read in turn) and ``request`` the checkpoint request or
+    ``None``. :func:`check_options` builds it; nothing is read or created before
+    it exists.
+    """
 
     max_rows: int
     budget: int
@@ -69,9 +77,45 @@ def check_options(
 ) -> InferenceOptions:
     """Validate the arguments before anything is read or created.
 
-    ``TypeError`` or ``ValueError`` as the arguments of ``fit`` are refused. ``incremental`` and
-    ``allow_removed`` do not exist here: a source that gained or lost a partition is another
-    data set, and every sum of an inference pass would change.
+    The refusals are those of ``fit`` (:mod:`veridist.scale._fit`) for the same
+    arguments. ``incremental`` and ``allow_removed`` do not exist here: a source
+    that gained or lost a partition is another data set, and every sum of an
+    inference pass would change.
+
+    :param source: the source the passes read; must provide ``partitions()`` and
+        ``batches()``.
+    :param max_rows: the rows of one batch.
+    :param budget: the inference pass budget, at least 1.
+    :param spool: a :class:`~veridist.scale._spool.ScaleSpoolPolicy` or ``None``.
+    :param executor: ``None``, ``"serial"``, ``"threads"`` or an executor instance.
+    :param checkpoint: a :class:`~veridist.scale._partition_store.SQLitePartitionStore`,
+        a path or ``None``.
+    :param resume: whether a store that holds a job continues it.
+    :param recompute_changed: whether a partition whose fingerprint changed is
+        read again and its state replaced.
+    :returns: the validated :class:`InferenceOptions`.
+    :raises TypeError: for a source that is not a :class:`Source`, a spool that
+        is neither a policy nor ``None``, a checkpoint of another type, an
+        unresolvable executor or a flag that is not a ``bool``.
+    :raises ValueError: for a ``max_rows`` or ``budget`` out of range, a flag
+        without a checkpoint, ``incremental`` without ``resume`` or
+        ``allow_removed`` without ``incremental`` (the last two cannot arise:
+        this entry point passes ``False`` for both).
+    :raises PassBudgetError: with ``PASS_BUDGET_INSUFFICIENT`` for a budget the
+        planner's minimum exceeds; nothing has been read.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale._inference_run import check_options
+        >>> from veridist.scale._sources import NumpySource
+        >>> options = check_options(
+        ...     NumpySource(np.array([1.0, 2.0])),
+        ...     max_rows=1024, budget=8, spool=None, executor=None,
+        ...     checkpoint=None, resume=False, recompute_changed=False,
+        ... )
+        >>> options.max_rows, options.budget, options.request
+        (1024, 8, None)
     """
 
     bound = check_max_rows(max_rows)
@@ -88,8 +132,27 @@ def check_options(
 def inference_bounds(budget: int, minimum: int, maximum: int) -> PlanBounds:
     """The fewest and most passes of an inference plan, refusing a budget below the fewest.
 
-    ``PassBudgetError`` with ``PASS_BUDGET_INSUFFICIENT`` and the budget and both bounds in its
-    context; nothing has been read when this is called.
+    The refusal comes before any read: a budget that cannot carry the plan is
+    ``PASS_BUDGET_INSUFFICIENT`` and no interval or report is returned.
+
+    :param budget: the inference pass budget the caller holds.
+    :param minimum: the fewest passes the plan needs.
+    :param maximum: the most passes the plan may take.
+    :returns: the :class:`~veridist.scale._planner.PlanBounds` of the plan.
+    :raises PassBudgetError: with ``PASS_BUDGET_INSUFFICIENT`` when ``budget`` is
+        below ``minimum``; the context carries the budget and both bounds.
+
+    Example::
+
+        >>> from veridist.engine.pass_budget import PassBudgetError
+        >>> from veridist.scale._inference_run import inference_bounds
+        >>> inference_bounds(8, 2, 5)
+        PlanBounds(minimum=2, maximum=5)
+        >>> try:
+        ...     inference_bounds(1, 2, 5)
+        ... except PassBudgetError as error:
+        ...     print(error)
+        PASS_BUDGET_INSUFFICIENT (maximum_passes=5, minimum_passes=2, pass_budget=1)
     """
 
     if budget < minimum:
@@ -123,6 +186,52 @@ def run_inference(
     that the plan may read the source more than once: a source that can be read only once is then
     refused before anything is read (``SPOOL_REQUIRED``) unless a spool is requested, exactly as
     a multi-pass fit refuses it.
+
+    :param source: the source the passes read.
+    :param options: the validated arguments (:func:`check_options`).
+    :param bounds: the plan's fewest and most passes (:func:`inference_bounds`).
+    :param kind: what the computation is, in the identity of the checkpoint job
+        (``"inference:<kind>"``).
+    :param state: the record of the state of the fit, or ``None``.
+    :param rows: the number of rows each pass must read.
+    :param schema: the byte formats of the computation's passes.
+    :param plan: the constants and arguments that fix its passes.
+    :param rereads: whether the plan may read the source more than once.
+    :param work: the computation; it takes the passes through the ledger and engine.
+    :returns: the result of ``work`` and the scale provenance of the run.
+    :raises ScaleSourceError: with ``SPOOL_REQUIRED`` for a single-use source and
+        ``rereads`` without a spool, before anything is read; and the value-policy
+        refusals of the source while reading.
+    :raises ScaleCheckpointError: for a source whose partitions have no
+        fingerprint with a checkpoint request, a job that differs from the stored
+        one, changed, missing or added partitions (the refusals precede every
+        read and change nothing).
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale._inference_run import check_options, run_inference
+        >>> from veridist.scale._planner import PlanBounds
+        >>> from veridist.scale._sources import NumpySource
+        >>> options = check_options(
+        ...     NumpySource(np.array([1.0, 2.0])),
+        ...     max_rows=1024, budget=8, spool=None, executor=None,
+        ...     checkpoint=None, resume=False, recompute_changed=False,
+        ... )
+        >>> result, provenance = run_inference(
+        ...     NumpySource(np.array([1.0, 2.0])),
+        ...     options,
+        ...     PlanBounds(1, 4),
+        ...     kind="demo",
+        ...     state=None,
+        ...     rows=2,
+        ...     schema="demo:1",
+        ...     plan=(),
+        ...     rereads=False,
+        ...     work=lambda ledger, source, engine: "done",
+        ... )
+        >>> result, provenance.row_count
+        ('done', 2)
     """
 
     partitions = source.partitions()

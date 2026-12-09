@@ -16,10 +16,9 @@ from typing import Any
 
 import numpy as np
 
-from tests.unit.scale_arrow_fixtures import write_parquet
+from tests.property.invariance_helpers import state_digest, write_layout
 from tests.unit.scale_fit_oracle import FAMILIES, ListSource, dataset
 from veridist.families.registry import FamilyId
-from veridist.scale._arrow import ParquetSource
 from veridist.scale._fit import ScaleFitResult, fit
 from veridist.scale._sources import NumpySource
 
@@ -45,26 +44,6 @@ def bits(result: ScaleFitResult) -> tuple[Any, ...]:
     mean = uncertainty.mean(0.9)
     numbers.extend(pack(value) for value in (mean.estimate, mean.lower, mean.upper))
     return tuple(numbers)
-
-
-def state_digest(result: ScaleFitResult) -> str:
-    assert result.scale.state is not None
-    return result.scale.state.digest_sha256
-
-
-def write_layout(
-    root: Path, values: np.ndarray, sizes: list[int], group: int | None
-) -> ParquetSource:
-    assert sum(sizes) == len(values)
-    start = 0
-    for index, size in enumerate(sizes):
-        write_parquet(
-            root / f"d{index % 3}" / f"f{index:02d}.parquet",
-            {"x": values[start : start + size]},
-            row_group_size=group,
-        )
-        start += size
-    return ParquetSource(root, "x")
 
 
 class InvarianceTests(unittest.TestCase):

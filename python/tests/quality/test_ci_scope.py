@@ -31,12 +31,13 @@ class CiScopeClassifierTests(unittest.TestCase):
             "python/tests/quality/test_ci_scope.py",
             "python/quality/adr-index.json",
             "python/quality/migration/legacy-salvage-ledger.json",
+            "engineering-docs/README.md",
+            "engineering-docs/adr/ADR-0001-greenfield-python-first-and-legacy-policy.md",
             "docs/capability-guide.md",
             "docs/capability-guide.fa.md",
             "docs/capability-guide.de.md",
             "docs/citing-veridist.md",
             "README.md",
-            "CHANGELOG.md",
             "README.fa.md",
             "README.de.md",
             "SECURITY.md",
@@ -55,18 +56,18 @@ class CiScopeClassifierTests(unittest.TestCase):
     def test_legacy_shared_mixed_and_unknown_paths_fail_closed(self) -> None:
         classifier = load_classifier()
         relevant_paths = (
-            "distfit_pro/core.py",
-            "tests/test_core.py",
-            "examples/basic.py",
-            "docs/source/index.rst",
-            "docs/user_guide/01_getting_started.md",
-            "docs/api/index.md",
-            "docs/faq.md",
+            "legacy/distfit_pro/core/base.py",
+            "legacy/tests/test_core.py",
+            "legacy/examples/basic.py",
+            "legacy/docs/source/index.rst",
+            "legacy/docs/user_guide/01_getting_started.md",
+            "legacy/docs/api/index.md",
+            "legacy/docs/faq.md",
             "docs/unclassified.md",
             "docs/capability-matrix-draft.md",
             "docs/capability-guide.md.bak",
             "docs/capability-matrices.md",
-            "pyproject.toml",
+            "legacy/pyproject.toml",
             "LICENSE",
             ".gitignore",
             "new-root-area/file.txt",
@@ -75,7 +76,9 @@ class CiScopeClassifierTests(unittest.TestCase):
         for path in relevant_paths:
             with self.subTest(path=path):
                 self.assertTrue(classifier.legacy_relevant((path,)))
-        self.assertTrue(classifier.legacy_relevant(("python/src/veridist/__init__.py", "setup.py")))
+        self.assertTrue(
+            classifier.legacy_relevant(("python/src/veridist/__init__.py", "legacy/setup.py"))
+        )
         self.assertTrue(classifier.legacy_relevant(()))
 
     def test_classifier_accepts_unicode_spaces_and_inert_shell_metacharacters(self) -> None:
@@ -109,7 +112,7 @@ class CiScopeClassifierTests(unittest.TestCase):
     def test_cli_emits_boolean_tokens_and_uses_nonzero_only_for_errors(self) -> None:
         cases = (
             (b"python/a.py\0", "false"),
-            (b"distfit_pro/a.py\0", "true"),
+            (b"legacy/distfit_pro/a.py\0", "true"),
             (b"", "true"),
         )
         for payload, expected in cases:

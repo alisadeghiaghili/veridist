@@ -1,4 +1,36 @@
-"""Closed, redacted execution provenance and deterministic JSON encoding."""
+"""Closed, redacted execution provenance and deterministic JSON encoding.
+
+This module owns the two retained evidence schemas of the execution engine.
+Schema version ``"1"`` (:data:`PROVENANCE_SCHEMA_VERSION`) describes one
+:class:`ExecutionReport`: the closed :class:`ExecutionProvenance` metadata
+plus the single :class:`~veridist.engine.outcome.ExecutionOutcome` that
+owns coverage, status and failure.  Schema version ``"2"``
+(:data:`SCALE_PROVENANCE_SCHEMA_VERSION`) describes one
+:class:`ScaleProvenance` fit record.  Every record class below documents one
+field group of the retained evidence: what the record proves, exactly what
+its ``__post_init__`` enforces, and how it serializes.
+
+Two contracts hold for every record here:
+
+* **Privacy** -- records carry opaque identifiers (``src_``/``run_``
+  pseudonyms), SHA-256 digests and counts.  They never carry data values,
+  paths, URIs or free text.  The canonical encoders project only the
+  allowlisted fields of the closed record graph, so a forged or widened
+  object cannot be encoded at all: both encoders refuse anything that is not
+  exactly the closed record type.
+* **Byte stability** -- :func:`to_canonical_json_bytes` and
+  :func:`scale_provenance_to_canonical_json_bytes` emit UTF-8 JSON with
+  ``sort_keys=True``, compact separators, ``ensure_ascii=False`` and
+  ``allow_nan=False``.  Canonical key order comes from the sort at dump
+  time, not from field order in the classes.  Equal records always encode to
+  equal bytes and any changed fact changes the bytes.
+
+The schema versions are part of the evidence: a reader must be able to tell
+which field set a record was written under.  A record accepts only its own
+version (schema 1 refuses ``"2"``, schema 2 refuses ``"1"``), so a reader or
+encoder that predates a field change fails closed instead of misreading
+evidence.
+"""
 
 from __future__ import annotations
 
@@ -65,6 +97,31 @@ _MAX_SEED = 2**128 - 1
 
 
 def _require_token(name: str, value: str) -> None:
+    """Reject anything that is not an allowlisted token string.
+
+    The shared gate for every identifier-like field of the evidence schemas
+    (versions, ids, tags).  A token starts with an alphanumeric character and
+    continues with up to 127 more characters from ``[A-Za-z0-9._+-]``;
+    spaces, slashes, colons and other separators are rejected, so no field
+    can smuggle a path, a URI or free text into the evidence.
+
+    :param name: the field name used in the error message.
+    :param value: the candidate value.
+    :returns: ``None`` when the value is an allowlisted token.
+    :raises TypeError: when ``value`` is not a ``str``.
+    :raises ValueError: when ``value`` does not match the token pattern.
+
+    Example::
+
+        >>> from veridist.engine.provenance import _require_token
+        >>> _require_token("version", "schema-v1") is None
+        True
+        >>> try:
+        ...     _require_token("version", "my schema")
+        ... except ValueError as exc:
+        ...     print(exc)
+        version must be an allowlisted token
+    """
     if not isinstance(value, str):
         raise TypeError(f"{name} must be a string")
     if _SAFE_TOKEN.fullmatch(value) is None:
@@ -72,6 +129,18 @@ def _require_token(name: str, value: str) -> None:
 
 
 def _require_sha256(name: str, value: str) -> None:
+    """Reject anything that is not a bare lowercase SHA-256 hex digest.
+
+    The digest is exactly 64 lowercase hex digits with no ``sha256:`` prefix
+    and no uppercase; the prefix form belongs to scale fingerprints
+    (:class:`ScalePartitionProvenance`), not to these digest fields.
+
+    :param name: the field name used in the error message.
+    :param value: the candidate value.
+    :returns: ``None`` when the value is 64 lowercase hex digits.
+    :raises TypeError: when ``value`` is not a ``str``.
+    :raises ValueError: when ``value`` is not 64 lowercase hex digits.
+    """
     if not isinstance(value, str):
         raise TypeError(f"{name} must be a string")
     if _SHA256.fullmatch(value) is None:
@@ -79,6 +148,17 @@ def _require_sha256(name: str, value: str) -> None:
 
 
 def _require_non_negative_integer(name: str, value: int) -> None:
+    """Reject anything that is not a non-negative ``int``.
+
+    ``bool`` is rejected as a type error even though it is an ``int``
+    subclass: a count must never be spelled as ``True``/``False``.
+
+    :param name: the field name used in the error message.
+    :param value: the candidate value.
+    :returns: ``None`` when the value is a non-negative integer.
+    :raises TypeError: when ``value`` is a ``bool`` or not an ``int``.
+    :raises ValueError: when ``value`` is negative.
+    """
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(f"{name} must be an integer")
     if value < 0:
@@ -86,6 +166,17 @@ def _require_non_negative_integer(name: str, value: int) -> None:
 
 
 def _require_positive_integer(name: str, value: int) -> None:
+    """Reject anything that is not a positive ``int``.
+
+    Builds on :func:`_require_non_negative_integer` and additionally refuses
+    ``0``.
+
+    :param name: the field name used in the error message.
+    :param value: the candidate value.
+    :returns: ``None`` when the value is a positive integer.
+    :raises TypeError: when ``value`` is a ``bool`` or not an ``int``.
+    :raises ValueError: when ``value`` is zero or negative.
+    """
     _require_non_negative_integer(name, value)
     if value == 0:
         raise ValueError(f"{name} must be positive")
@@ -93,11 +184,38 @@ def _require_positive_integer(name: str, value: int) -> None:
 
 @dataclass(frozen=True, slots=True)
 class PublicSourceId:
-    """A caller-supplied opaque pseudonym, never derived from a path or URI."""
+    """A caller-supplied opaque pseudonym, never derived from a path or URI.
+
+    The record proves that the run identified its source by a pseudonym the
+    caller chose, not by a locator: the value must match ``src_`` followed by
+    exactly 32 lowercase hex digits.  Paths, URIs, uppercase hex and other
+    shapes are refused, so the retained evidence can never leak where the
+    data lives.  Privacy contract: this id is the only source identity a
+    record ever carries; the digest of the source, if any, lives separately
+    in :class:`SourceHash`.
+
+    Example::
+
+        >>> from veridist.engine.provenance import PublicSourceId
+        >>> source_id = PublicSourceId("src_0123456789abcdef0123456789abcdef")
+        >>> source_id.value
+        'src_0123456789abcdef0123456789abcdef'
+        >>> try:
+        ...     PublicSourceId("file:///private/source.csv")
+        ... except ValueError as exc:
+        ...     print(exc)
+        public source ID must be an opaque src_ pseudonym
+    """
 
     value: str
 
     def __post_init__(self) -> None:
+        """Require a ``str`` matching ``src_[0-9a-f]{32}``.
+
+        :raises TypeError: when ``value`` is not a ``str``.
+        :raises ValueError: when it does not match the opaque pseudonym
+            pattern.
+        """
         if not isinstance(self.value, str):
             raise TypeError("public source ID must be a string")
         if _PUBLIC_SOURCE_ID.fullmatch(self.value) is None:
@@ -105,21 +223,63 @@ class PublicSourceId:
 
 
 class SourceHashAlgorithm(StrEnum):
+    """The hash algorithms a :class:`SourceHash` may name.
+
+    Schema 1 admits exactly one member, ``SHA256``.  The enum is part of the
+    versioned evidence vocabulary: widening it is a schema-visible change,
+    because a reader built against an older version must fail closed on a
+    record naming an algorithm it does not know rather than guess.
+    """
+
     SHA256 = "sha256"
 
 
 @dataclass(frozen=True, slots=True)
 class SourceHash:
+    """The structural SHA-256 digest of a disclosed source.
+
+    The record proves that the source's bytes were hashed with the named
+    algorithm and that the digest is retained.  It is a *structural* hash:
+    the digest identifies the content without the evidence ever carrying the
+    content.  ``value`` must be exactly 64 lowercase hex digits (no prefix,
+    no uppercase).
+
+    Example::
+
+        >>> import hashlib
+        >>> from veridist.engine.provenance import SourceHash, SourceHashAlgorithm
+        >>> digest = hashlib.sha256(b"sample source").hexdigest()
+        >>> hash_record = SourceHash(SourceHashAlgorithm.SHA256, digest)
+        >>> hash_record.value == digest
+        True
+    """
+
     algorithm: SourceHashAlgorithm
     value: str
 
     def __post_init__(self) -> None:
+        """Require the exact ``SourceHashAlgorithm`` type and a bare
+        lowercase SHA-256 digest.
+
+        :raises TypeError: when ``algorithm`` is not a
+            :class:`SourceHashAlgorithm` member or ``value`` is not a
+            ``str``.
+        :raises ValueError: when ``value`` is not 64 lowercase hex digits.
+        """
         if type(self.algorithm) is not SourceHashAlgorithm:
             raise TypeError("source hash algorithm must be typed")
         _require_sha256("source hash", self.value)
 
 
 class SourceRedactionReason(StrEnum):
+    """Why a source disclosure is a redaction instead of a hash.
+
+    ``POLICY``: disclosure is withheld by policy.  ``USER_REQUEST``: the
+    caller asked for it to be withheld.  ``HASH_UNAVAILABLE``: no hash could
+    be produced for the source.  The reason is a typed vocabulary, never
+    free text, so the canonical JSON carries a fixed set of names.
+    """
+
     POLICY = "policy"
     USER_REQUEST = "user_request"
     HASH_UNAVAILABLE = "hash_unavailable"
@@ -127,9 +287,27 @@ class SourceRedactionReason(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class SourceRedaction:
+    """The disclosure was withheld, for a typed reason.
+
+    The record proves that no hash is retained for this source and why.  It
+    is the other arm of the :data:`SourceDisclosure` union: a source is
+    either hashed (:class:`SourceHash`) or redacted, never both.
+
+    Example::
+
+        >>> from veridist.engine.provenance import SourceRedaction, SourceRedactionReason
+        >>> redaction = SourceRedaction(SourceRedactionReason.USER_REQUEST)
+        >>> redaction.reason is SourceRedactionReason.USER_REQUEST
+        True
+    """
+
     reason: SourceRedactionReason
 
     def __post_init__(self) -> None:
+        """Require the exact ``SourceRedactionReason`` type.
+
+        :raises TypeError: when ``reason`` is not a member of that enum.
+        """
         if type(self.reason) is not SourceRedactionReason:
             raise TypeError("source redaction reason must be typed")
 
@@ -157,12 +335,46 @@ SourceDisclosure: TypeAlias = SourceHash | SourceRedaction
 
 @dataclass(frozen=True, slots=True)
 class SourceProvenance:
+    """One source read by one run: identity, disclosure and mutation guard.
+
+    The record proves which pseudonym the run used (``public_source_id``),
+    which source schema that id belongs to (``schema_version`` -- a source
+    schema tag, not the provenance schema), whether the source content was
+    hashed or redacted (``disclosure``) and whether the source was found
+    unchanged across the read (``mutation_status``).  It carries no path and
+    no data value.
+
+    Example::
+
+        >>> from veridist.engine.provenance import (
+        ...     PublicSourceId, SourceMutationStatus, SourceProvenance,
+        ...     SourceRedaction, SourceRedactionReason,
+        ... )
+        >>> source = SourceProvenance(
+        ...     PublicSourceId("src_0123456789abcdef0123456789abcdef"),
+        ...     "schema-v1",
+        ...     SourceRedaction(SourceRedactionReason.POLICY),
+        ...     SourceMutationStatus.VERIFIED_UNCHANGED,
+        ... )
+        >>> (source.public_source_id.value[:4], source.mutation_status.value)
+        ('src_', 'verified_unchanged')
+    """
+
     public_source_id: PublicSourceId
     schema_version: str
     disclosure: SourceDisclosure
     mutation_status: SourceMutationStatus
 
     def __post_init__(self) -> None:
+        """Enforce the closed types of all four fields.
+
+        :raises TypeError: when ``public_source_id`` is not a
+            :class:`PublicSourceId`, ``disclosure`` is neither a
+            :class:`SourceHash` nor a :class:`SourceRedaction`, or
+            ``mutation_status`` is not a :class:`SourceMutationStatus`.
+        :raises ValueError: when ``schema_version`` is not an allowlisted
+            token.
+        """
         if type(self.public_source_id) is not PublicSourceId:
             raise TypeError("public_source_id must be typed")
         _require_token("source schema version", self.schema_version)
@@ -174,22 +386,58 @@ class SourceProvenance:
 
 @dataclass(frozen=True, slots=True)
 class AdapterProvenance:
+    """Which adapter produced the chunks and in which version.
+
+    ``kind`` is the closed :class:`~veridist.engine.delivery.AdapterKind`
+    vocabulary (for example ``csv``); ``version`` is an allowlisted token
+    naming the adapter build.  The record proves the pipeline stage that
+    delivered the data, without naming any file or locator.
+
+    Example::
+
+        >>> from veridist.engine.delivery import AdapterKind
+        >>> from veridist.engine.provenance import AdapterProvenance
+        >>> adapter = AdapterProvenance(AdapterKind.CSV, "1.2.3")
+        >>> (adapter.kind.value, adapter.version)
+        ('csv', '1.2.3')
+    """
+
     kind: AdapterKind
     version: str
 
     def __post_init__(self) -> None:
+        """Require the exact ``AdapterKind`` type and a token version.
+
+        :raises TypeError: when ``kind`` is not an :class:`AdapterKind`
+            member.
+        :raises ValueError: when ``version`` is not an allowlisted token.
+        """
         if type(self.kind) is not AdapterKind:
             raise TypeError("adapter kind must be typed")
         _require_token("adapter version", self.version)
 
 
 class SpoolRetention(StrEnum):
+    """When a local spool's bytes are deleted.
+
+    ``DELETE_ON_CLOSE`` deletes on close of the run regardless of outcome;
+    ``DELETE_ON_SUCCESS`` deletes only when the outcome is complete;
+    ``USER_MANAGED`` leaves deletion to the user.  The vocabulary is closed:
+    a record can only name one of these three lifecycles.
+    """
+
     DELETE_ON_CLOSE = "delete_on_close"
     DELETE_ON_SUCCESS = "delete_on_success"
     USER_MANAGED = "user_managed"
 
 
 class SpoolCleanupStatus(StrEnum):
+    """Whether the cleanup the retention policy asked for has happened.
+
+    ``COMPLETED`` the spool bytes are gone; ``PENDING`` deletion is still
+    owed; ``FAILED`` a deletion was attempted and did not succeed.
+    """
+
     COMPLETED = "completed"
     PENDING = "pending"
     FAILED = "failed"
@@ -197,16 +445,47 @@ class SpoolCleanupStatus(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class SpoolNotUsed:
-    pass
+    """The sentinel that proves a run used no local spool.
+
+    Its presence in ``ExecutionObservation.spool`` is itself the evidence:
+    there are no fields because there is nothing to record.  A run that did
+    spool carries a :class:`SpoolObservation` instead.
+    """
 
 
 @dataclass(frozen=True, slots=True)
 class SpoolObservation:
+    """A run spooled: its disk budget, retention and cleanup status.
+
+    The record proves the spool existed, how many bytes it was allowed
+    (``disk_budget_bytes``, positive), which retention lifecycle applied
+    (``retention``) and whether cleanup happened (``cleanup_status``).  It
+    holds no path: where the spool lived is not evidence.
+
+    Example::
+
+        >>> from veridist.engine.provenance import (
+        ...     SpoolCleanupStatus, SpoolObservation, SpoolRetention,
+        ... )
+        >>> spool = SpoolObservation(
+        ...     4096, SpoolRetention.DELETE_ON_CLOSE, SpoolCleanupStatus.COMPLETED
+        ... )
+        >>> (spool.disk_budget_bytes, spool.retention.value, spool.cleanup_status.value)
+        (4096, 'delete_on_close', 'completed')
+    """
+
     disk_budget_bytes: int
     retention: SpoolRetention
     cleanup_status: SpoolCleanupStatus
 
     def __post_init__(self) -> None:
+        """Enforce a positive byte budget and the two closed enums.
+
+        :raises TypeError: when ``retention`` or ``cleanup_status`` is not
+            the exact enum type.
+        :raises ValueError: when ``disk_budget_bytes`` is not a positive
+            integer.
+        """
         _require_positive_integer("disk_budget_bytes", self.disk_budget_bytes)
         if type(self.retention) is not SpoolRetention:
             raise TypeError("spool retention must be typed")
@@ -219,6 +498,37 @@ SpoolProvenance: TypeAlias = SpoolNotUsed | SpoolObservation
 
 @dataclass(frozen=True, slots=True)
 class ExecutionObservation:
+    """How one run executed: adapter, engine, passes, buffer and spool.
+
+    The record proves the runtime shape of the run without any data fact:
+    which adapter delivered the chunks (``adapter``), which engine version
+    ran (``engine_version``, an allowlisted token), whether the source can
+    be read again (``replayability``), how many passes the plan required
+    (``required_passes``) against the budget the enforcer declared
+    (``passes``), the byte-bound history of the chunk buffer (``buffer``)
+    and the spool record (``spool``).
+
+    Example::
+
+        >>> from veridist.engine.data_source import Replayability
+        >>> from veridist.engine.delivery import AdapterKind, BufferObservation
+        >>> from veridist.engine.pass_budget import PassObservation
+        >>> from veridist.engine.provenance import (
+        ...     AdapterProvenance, ExecutionObservation, SpoolNotUsed,
+        ... )
+        >>> observation = ExecutionObservation(
+        ...     adapter=AdapterProvenance(AdapterKind.CSV, "1.2.3"),
+        ...     engine_version="engine-v1",
+        ...     replayability=Replayability.REPLAYABLE,
+        ...     required_passes=1,
+        ...     passes=PassObservation(max_passes=2, actual_pass_count=1),
+        ...     buffer=BufferObservation(1024, 2048, 1024, 512, 0),
+        ...     spool=SpoolNotUsed(),
+        ... )
+        >>> (observation.required_passes, observation.passes.actual_pass_count)
+        (1, 1)
+    """
+
     adapter: AdapterProvenance
     engine_version: str
     replayability: Replayability
@@ -228,6 +538,16 @@ class ExecutionObservation:
     spool: SpoolProvenance
 
     def __post_init__(self) -> None:
+        """Enforce the closed types, the token version and the pass bound.
+
+        :raises TypeError: when ``adapter``, ``passes``, ``buffer`` or
+            ``spool`` is not the exact type, or ``replayability`` is not a
+            :class:`~veridist.engine.data_source.Replayability` member.
+        :raises ValueError: when ``engine_version`` is not a token,
+            ``required_passes`` is not positive, or ``required_passes``
+            exceeds ``passes.max_passes`` -- a plan may never require more
+            passes than the enforcer declared.
+        """
         if type(self.adapter) is not AdapterProvenance:
             raise TypeError("adapter provenance must be typed")
         _require_token("engine version", self.engine_version)
@@ -246,12 +566,35 @@ class ExecutionObservation:
 
 @dataclass(frozen=True, slots=True)
 class EstimatorProvenance:
+    """Which estimator family and estimator ran, and a digest of its settings.
+
+    The record proves the estimator identity (``family_id``,
+    ``estimator_id``, ``estimator_version`` -- all allowlisted tokens) and
+    pins the exact configuration by ``settings_sha256``, the bare lowercase
+    SHA-256 of the settings.  Privacy contract: the settings themselves are
+    never retained; only their digest is, so the evidence identifies the
+    configuration without disclosing parameter values.
+
+    Example::
+
+        >>> from veridist.engine.provenance import EstimatorProvenance
+        >>> estimator = EstimatorProvenance("exponential", "mle", "1", "a" * 64)
+        >>> (estimator.family_id, estimator.estimator_id, len(estimator.settings_sha256))
+        ('exponential', 'mle', 64)
+    """
+
     family_id: str
     estimator_id: str
     estimator_version: str
     settings_sha256: str
 
     def __post_init__(self) -> None:
+        """Require three tokens and a bare SHA-256 digest.
+
+        :raises TypeError: when any field is not a ``str``.
+        :raises ValueError: when a token field is not an allowlisted token
+            or ``settings_sha256`` is not 64 lowercase hex digits.
+        """
         _require_token("family ID", self.family_id)
         _require_token("estimator ID", self.estimator_id)
         _require_token("estimator version", self.estimator_version)
@@ -259,6 +602,15 @@ class EstimatorProvenance:
 
 
 class RngPolicy(StrEnum):
+    """The randomness policies a run may declare.
+
+    ``NO_RANDOMNESS`` the computation uses no randomness; ``EXPLICIT_SEED``
+    it uses a seeded generator whose seed is public evidence;
+    ``EXTERNAL_GENERATOR`` the caller supplies the generator, so no seed is
+    recorded.  The policy determines which of the other two fields must be
+    empty; see :class:`RngProvenance`.
+    """
+
     NO_RANDOMNESS = "no_randomness"
     EXPLICIT_SEED = "explicit_seed"
     EXTERNAL_GENERATOR = "external_generator"
@@ -266,11 +618,44 @@ class RngPolicy(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class RngProvenance:
+    """The randomness contract of one run.
+
+    The record proves which policy applied (``policy``), which generator
+    algorithm was used or declared absent (``algorithm_id``, the token
+    ``"none"`` for no randomness), and the seed (``seed``).  The policies
+    are mutually exclusive configurations:
+
+    * ``NO_RANDOMNESS`` requires ``algorithm_id == "none"`` and ``seed is
+      None``.
+    * ``EXPLICIT_SEED`` requires an algorithm other than ``"none"`` and an
+      integer seed in ``[0, 2**128 - 1]`` -- the seed is public evidence, so
+      it is bounded by the same 128-bit contract the public API publishes.
+    * ``EXTERNAL_GENERATOR`` requires an algorithm and forbids a seed: the
+      generator is the caller's, and its state is never recorded.
+
+    Example::
+
+        >>> from veridist.engine.provenance import RngPolicy, RngProvenance
+        >>> RngProvenance(RngPolicy.NO_RANDOMNESS, "none", None).policy is RngPolicy.NO_RANDOMNESS
+        True
+        >>> seeded = RngProvenance(RngPolicy.EXPLICIT_SEED, "pcg64", 17)
+        >>> (seeded.algorithm_id, seeded.seed)
+        ('pcg64', 17)
+    """
+
     policy: RngPolicy
     algorithm_id: str
     seed: int | None
 
     def __post_init__(self) -> None:
+        """Enforce the per-policy field matrix above.
+
+        :raises TypeError: when ``policy`` is not an :class:`RngPolicy`
+            member or ``seed`` is not an ``int``/``None`` where required.
+        :raises ValueError: when a policy's field matrix is violated, when
+            ``algorithm_id`` is not a token, or when ``seed`` is negative or
+            exceeds ``2**128 - 1``.
+        """
         if type(self.policy) is not RngPolicy:
             raise TypeError("RNG policy must be typed")
         _require_token("RNG algorithm ID", self.algorithm_id)
@@ -291,18 +676,56 @@ class RngProvenance:
 
 @dataclass(frozen=True, slots=True)
 class ExactComputation:
+    """The approximation arm that proved its computation exact.
+
+    ``method_id`` is an allowlisted token naming the exact method (for
+    example a streaming-sum scheme).  It is one arm of the
+    :data:`ApproximationProvenance` union; the other is
+    :class:`ApproximateComputation`.
+
+    Example::
+
+        >>> from veridist.engine.provenance import ExactComputation
+        >>> ExactComputation("streaming-sum-v1").method_id
+        'streaming-sum-v1'
+    """
+
     method_id: str
 
     def __post_init__(self) -> None:
+        """Require ``method_id`` to be an allowlisted token.
+
+        :raises TypeError: when ``method_id`` is not a ``str``.
+        :raises ValueError: when it is not an allowlisted token.
+        """
         _require_token("exact method ID", self.method_id)
 
 
 @dataclass(frozen=True, slots=True)
 class ApproximateComputation:
+    """The approximation arm that named its method and error contract.
+
+    ``method_id`` names the approximate method and ``error_contract_id``
+    names the published error contract the result is bounded by.  Both are
+    allowlisted tokens.
+
+    Example::
+
+        >>> from veridist.engine.provenance import ApproximateComputation
+        >>> approximate = ApproximateComputation("sketch-v2", "relative-v3")
+        >>> (approximate.method_id, approximate.error_contract_id)
+        ('sketch-v2', 'relative-v3')
+    """
+
     method_id: str
     error_contract_id: str
 
     def __post_init__(self) -> None:
+        """Require both ids to be allowlisted tokens.
+
+        :raises TypeError: when either field is not a ``str``.
+        :raises ValueError: when either is not an allowlisted token.
+        """
         _require_token("approximation method ID", self.method_id)
         _require_token("approximation error contract ID", self.error_contract_id)
 
@@ -311,17 +734,58 @@ ApproximationProvenance: TypeAlias = ExactComputation | ApproximateComputation
 
 
 class CheckpointStoreKind(StrEnum):
+    """The checkpoint stores schema 1 knows.
+
+    ``IN_MEMORY_TEST_DOUBLE`` is the in-memory test double; ``SQLITE_LOCAL``
+    the local SQLite store.  The vocabulary is closed: a record naming an
+    unknown store kind fails typed validation instead of being encoded.
+    """
+
     IN_MEMORY_TEST_DOUBLE = "in_memory_test_double"
     SQLITE_LOCAL = "sqlite_local"
 
 
 @dataclass(frozen=True, slots=True)
 class CheckpointNotUsed:
-    pass
+    """The sentinel that proves a run used no checkpoint store.
+
+    Its presence in ``ExecutionProvenance.checkpoint`` is the evidence;
+    there are no fields because there is nothing to record.
+    """
 
 
 @dataclass(frozen=True, slots=True)
 class CheckpointUsed:
+    """A run used a checkpoint store: formats, generations and counts.
+
+    The record proves the checkpoint facts of the run: whether it resumed an
+    existing job (``resumed``), the checkpoint and accumulator schema
+    versions it spoke (both tokens), the store generation range
+    (``initial_generation`` to ``final_generation``), how many times a
+    transient failure was retried (``retry_count``) and how many commits
+    happened (``commit_count``), plus the store identity
+    (``store_kind``, ``store_version``).  The key invariant ties the
+    generations to the commits: ``final_generation - initial_generation ==
+    commit_count``, so a forged generation range cannot be encoded.
+
+    Example::
+
+        >>> from veridist.engine.provenance import CheckpointStoreKind, CheckpointUsed
+        >>> used = CheckpointUsed(
+        ...     resumed=True,
+        ...     checkpoint_schema_version="checkpoint-v3",
+        ...     accumulator_schema_version="sum-v2",
+        ...     initial_generation=4,
+        ...     final_generation=7,
+        ...     retry_count=2,
+        ...     commit_count=3,
+        ...     store_kind=CheckpointStoreKind.SQLITE_LOCAL,
+        ...     store_version="store-v2",
+        ... )
+        >>> (used.initial_generation, used.commit_count, used.final_generation)
+        (4, 3, 7)
+    """
+
     resumed: bool
     checkpoint_schema_version: str
     accumulator_schema_version: str
@@ -333,6 +797,15 @@ class CheckpointUsed:
     store_version: str
 
     def __post_init__(self) -> None:
+        """Enforce the closed types, the counts and the generation identity.
+
+        :raises TypeError: when ``resumed`` is not a ``bool``, a schema
+            version or ``store_version`` is not a ``str``, a count is not an
+            ``int``, or ``store_kind`` is not a :class:`CheckpointStoreKind`.
+        :raises ValueError: when a count is negative, a version is not a
+            token, or ``final_generation - initial_generation !=
+            commit_count``.
+        """
         if type(self.resumed) is not bool:
             raise TypeError("resumed must be a bool")
         _require_token("checkpoint schema version", self.checkpoint_schema_version)
@@ -353,7 +826,58 @@ CheckpointProvenance: TypeAlias = CheckpointNotUsed | CheckpointUsed
 
 @dataclass(frozen=True, slots=True)
 class ExecutionProvenance:
-    """Run metadata excluding outcome-owned coverage, status and failure."""
+    """Run metadata excluding outcome-owned coverage, status and failure.
+
+    The schema 1 record, pinned to ``schema_version ==
+    "1"`` (:data:`PROVENANCE_SCHEMA_VERSION`): a reader must be able to tell
+    which field set the evidence was written under, so a record from another
+    schema version is refused at construction rather than misread.  It
+    carries ``run_id`` (an opaque ``run_`` pseudonym matching
+    ``run_[0-9a-f]{32}``), the source record, the execution observation, the
+    estimator identity, the RNG contract, the approximation arm and the
+    checkpoint record.  Outcome facts -- coverage, status, ``complete`` and
+    ``failure`` -- deliberately live only on the
+    :class:`~veridist.engine.outcome.ExecutionOutcome` held by the
+    :class:`ExecutionReport`, never here, so there is one coverage truth.
+
+    Example::
+
+        >>> from veridist.engine.data_source import Replayability
+        >>> from veridist.engine.delivery import AdapterKind, BufferObservation
+        >>> from veridist.engine.pass_budget import PassObservation
+        >>> from veridist.engine.provenance import (
+        ...     AdapterProvenance, CheckpointNotUsed, EstimatorProvenance,
+        ...     ExecutionObservation, ExecutionProvenance, ExactComputation,
+        ...     PublicSourceId, RngPolicy, RngProvenance, SourceMutationStatus,
+        ...     SourceProvenance, SourceRedaction, SourceRedactionReason,
+        ...     SpoolNotUsed,
+        ... )
+        >>> metadata = ExecutionProvenance(
+        ...     "1",
+        ...     "run_" + "0" * 32,
+        ...     SourceProvenance(
+        ...         PublicSourceId("src_" + "0" * 32),
+        ...         "schema-v1",
+        ...         SourceRedaction(SourceRedactionReason.POLICY),
+        ...         SourceMutationStatus.NOT_CHECKED,
+        ...     ),
+        ...     ExecutionObservation(
+        ...         AdapterProvenance(AdapterKind.CSV, "1.2.3"),
+        ...         "engine-v1",
+        ...         Replayability.REPLAYABLE,
+        ...         1,
+        ...         PassObservation(2, 1),
+        ...         BufferObservation(1024, 2048, 1024, 0, 0),
+        ...         SpoolNotUsed(),
+        ...     ),
+        ...     EstimatorProvenance("exponential", "mle", "1", "a" * 64),
+        ...     RngProvenance(RngPolicy.NO_RANDOMNESS, "none", None),
+        ...     ExactComputation("streaming-sum-v1"),
+        ...     CheckpointNotUsed(),
+        ... )
+        >>> (metadata.schema_version, metadata.run_id[:4])
+        ('1', 'run_')
+    """
 
     schema_version: str
     run_id: str
@@ -365,6 +889,14 @@ class ExecutionProvenance:
     checkpoint: CheckpointProvenance
 
     def __post_init__(self) -> None:
+        """Pin schema version 1 and enforce the closed record types.
+
+        :raises ValueError: when ``schema_version`` is not exactly
+            :data:`PROVENANCE_SCHEMA_VERSION` or ``run_id`` does not match
+            ``run_[0-9a-f]{32}``.
+        :raises TypeError: when ``run_id`` is not a ``str`` or any nested
+            record is not the exact closed type.
+        """
         if self.schema_version != PROVENANCE_SCHEMA_VERSION:
             raise ValueError("unsupported provenance schema version")
         if not isinstance(self.run_id, str):
@@ -387,12 +919,71 @@ class ExecutionProvenance:
 
 @dataclass(frozen=True, slots=True)
 class ExecutionReport:
-    """One outcome plus metadata; the outcome is the sole coverage truth."""
+    """One outcome plus metadata; the outcome is the sole coverage truth.
+
+    The report pairs exactly one
+    :class:`~veridist.engine.outcome.ExecutionOutcome` (complete, partial or
+    failed) with exactly one :class:`ExecutionProvenance`.  The outcome owns
+    coverage, status, ``complete`` and ``failure``; the metadata owns the run
+    facts.  Nothing is duplicated across the two halves, so a consumer can
+    never read two conflicting coverage truths from one report.
+
+    Example::
+
+        >>> from veridist.engine.data_source import Replayability
+        >>> from veridist.engine.delivery import AdapterKind, BufferObservation
+        >>> from veridist.engine.outcome import (
+        ...     CompleteOutcome, KnownCoverage, KnownExtent, RowRange,
+        ... )
+        >>> from veridist.engine.pass_budget import PassObservation
+        >>> from veridist.engine.provenance import (
+        ...     AdapterProvenance, CheckpointNotUsed, EstimatorProvenance,
+        ...     ExecutionObservation, ExecutionProvenance, ExecutionReport,
+        ...     ExactComputation, PublicSourceId, RngPolicy, RngProvenance,
+        ...     SourceMutationStatus, SourceProvenance, SourceRedaction,
+        ...     SourceRedactionReason, SpoolNotUsed,
+        ... )
+        >>> metadata = ExecutionProvenance(
+        ...     "1",
+        ...     "run_" + "0" * 32,
+        ...     SourceProvenance(
+        ...         PublicSourceId("src_" + "0" * 32),
+        ...         "schema-v1",
+        ...         SourceRedaction(SourceRedactionReason.POLICY),
+        ...         SourceMutationStatus.NOT_CHECKED,
+        ...     ),
+        ...     ExecutionObservation(
+        ...         AdapterProvenance(AdapterKind.CSV, "1.2.3"),
+        ...         "engine-v1",
+        ...         Replayability.REPLAYABLE,
+        ...         1,
+        ...         PassObservation(2, 1),
+        ...         BufferObservation(1024, 2048, 1024, 0, 0),
+        ...         SpoolNotUsed(),
+        ...     ),
+        ...     EstimatorProvenance("exponential", "mle", "1", "a" * 64),
+        ...     RngProvenance(RngPolicy.NO_RANDOMNESS, "none", None),
+        ...     ExactComputation("streaming-sum-v1"),
+        ...     CheckpointNotUsed(),
+        ... )
+        >>> outcome = CompleteOutcome(KnownCoverage(KnownExtent(0, 4), (RowRange(0, 4),), 2, 0))
+        >>> report = ExecutionReport(outcome, metadata)
+        >>> (report.outcome is outcome, report.provenance is metadata)
+        (True, True)
+    """
 
     outcome: ExecutionOutcome
     provenance: ExecutionProvenance
 
     def __post_init__(self) -> None:
+        """Require one closed outcome and one closed metadata record.
+
+        :raises TypeError: when ``outcome`` is not one of
+            :class:`~veridist.engine.outcome.CompleteOutcome`,
+            :class:`~veridist.engine.outcome.PartialOutcome`,
+            :class:`~veridist.engine.outcome.FailedOutcome`, or ``provenance``
+            is not an :class:`ExecutionProvenance`.
+        """
         if type(self.outcome) not in {CompleteOutcome, PartialOutcome, FailedOutcome}:
             raise TypeError("outcome must be a closed execution outcome")
         if type(self.provenance) is not ExecutionProvenance:
@@ -407,7 +998,53 @@ def snapshot_execution_observation(
     adapter: AdapterProvenance,
     spool: SpoolProvenance,
 ) -> ExecutionObservation:
-    """Snapshot only allowlisted typed and numeric facts from internal engine objects."""
+    """Snapshot only allowlisted typed and numeric facts from internal engine objects.
+
+    The bridge from live engine state to the closed evidence record: it
+    copies ``plan.replayability`` and ``plan.required_passes``, the
+    enforcer's :class:`~veridist.engine.pass_budget.PassObservation` and the
+    buffer's :class:`~veridist.engine.delivery.BufferObservation`, stamps the
+    current :data:`veridist.__version__` as ``engine_version`` and attaches
+    the caller's adapter and spool records.  Nothing else is read: the plan's
+    provenance mapping, the buffer's payloads and any private engine state
+    are never traversed, so a sentinel placed in them cannot leak into the
+    snapshot.
+
+    :param plan: the approved :class:`~veridist.engine.data_source.ExecutionPlan`;
+        must be exactly that type.
+    :param pass_enforcer: the live :class:`~veridist.engine.pass_budget.PassEnforcer`;
+        must be exactly that type.
+    :param buffer: the live :class:`~veridist.engine.delivery.BoundedChunkBuffer`;
+        must be exactly that type.
+    :param adapter: the adapter record to attach.
+    :param spool: the spool record to attach (runtime fact, not plan intent).
+    :returns: a frozen :class:`ExecutionObservation`.
+    :raises TypeError: when ``plan``, ``pass_enforcer`` or ``buffer`` is not
+        the exact type.
+
+    Example::
+
+        >>> from veridist import __version__
+        >>> from veridist.engine.data_source import ExecutionPlan, Replayability
+        >>> from veridist.engine.delivery import AdapterKind, BoundedChunkBuffer
+        >>> from veridist.engine.pass_budget import PassEnforcer
+        >>> from veridist.engine.provenance import (
+        ...     AdapterProvenance, SpoolNotUsed, snapshot_execution_observation,
+        ... )
+        >>> plan = ExecutionPlan(1, None, {}, Replayability.REPLAYABLE)
+        >>> observation = snapshot_execution_observation(
+        ...     plan=plan,
+        ...     pass_enforcer=PassEnforcer(max_passes=2),
+        ...     buffer=BoundedChunkBuffer(chunk_bytes=4, max_inflight_bytes=8),
+        ...     adapter=AdapterProvenance(AdapterKind.CSV, "1.2.3"),
+        ...     spool=SpoolNotUsed(),
+        ... )
+        >>> (observation.required_passes, observation.passes.actual_pass_count,
+        ...  observation.buffer.peak_inflight_bytes)
+        (1, 0, 0)
+        >>> observation.engine_version == __version__
+        True
+    """
 
     if type(plan) is not ExecutionPlan:
         raise TypeError("plan must be an ExecutionPlan")
@@ -436,7 +1073,55 @@ def checkpoint_observation_from_resume(
     store_version: str,
     store_kind: CheckpointStoreKind = CheckpointStoreKind.IN_MEMORY_TEST_DOUBLE,
 ) -> CheckpointUsed:
-    """Project only safe format/generation facts from internal resume metadata."""
+    """Project only safe format/generation facts from internal resume metadata.
+
+    The bridge from a :class:`~veridist.engine.resume.PublicResumeMetadata`
+    to the schema 1 :class:`CheckpointUsed` record.  It keeps the resume
+    generation as ``initial_generation``, marks the record ``resumed=True``,
+    and takes the remaining facts from the caller.  The private parts of the
+    resume record (source revision, committed ranges, plan digest) are never
+    read, so they cannot reach the evidence.
+
+    :param resume: the public resume metadata; must be exactly
+        :class:`~veridist.engine.resume.PublicResumeMetadata`.
+    :param accumulator_schema_version: token naming the accumulator schema.
+    :param final_generation: the generation at the end of the run; the
+        record enforces ``final_generation - resume.generation ==
+        commit_count``.
+    :param retry_count: non-negative retry count of the run.
+    :param commit_count: non-negative commit count of the run.
+    :param store_version: token naming the store build.
+    :param store_kind: the store; defaults to
+        :attr:`CheckpointStoreKind.IN_MEMORY_TEST_DOUBLE`.
+    :returns: a frozen :class:`CheckpointUsed` with ``resumed=True``.
+    :raises TypeError: when ``resume`` is not the exact type.
+
+    Example::
+
+        >>> from veridist.engine.provenance import checkpoint_observation_from_resume
+        >>> from veridist.engine.resume import PublicResumeMetadata
+        >>> resume = PublicResumeMetadata(
+        ...     format_version=1,
+        ...     source_id="s",
+        ...     source_schema="1",
+        ...     reducer_id="r",
+        ...     accumulator_schema="sum-v1",
+        ...     plan_digest="d",
+        ...     cursor=1,
+        ...     committed_ranges=((0, 1),),
+        ...     generation=7,
+        ... )
+        >>> checkpoint = checkpoint_observation_from_resume(
+        ...     resume,
+        ...     accumulator_schema_version="sum-v1",
+        ...     final_generation=8,
+        ...     retry_count=2,
+        ...     commit_count=1,
+        ...     store_version="1",
+        ... )
+        >>> (checkpoint.resumed, checkpoint.initial_generation, checkpoint.commit_count)
+        (True, 7, 1)
+    """
 
     if type(resume) is not PublicResumeMetadata:
         raise TypeError("resume must be PublicResumeMetadata")
@@ -457,7 +1142,33 @@ def failure_record_from_error(
     error: EngineContractError,
     stage: FailureStage,
 ) -> FailureRecord:
-    """Project only the typed code from an error; its context is never traversed."""
+    """Project only the typed code from an error; its context is never traversed.
+
+    The bridge from a raised :class:`~veridist.engine.errors.EngineContractError`
+    to the context-free :class:`~veridist.engine.outcome.FailureRecord`.
+    Only ``error.code`` is read; the error's context mapping -- which may
+    carry paths, digests or other sensitive values -- is deliberately not
+    inspected, so nothing from it can reach the evidence.
+
+    :param error: the engine error; must be an :class:`EngineContractError`
+        instance (subclasses accepted).
+    :param stage: the :class:`~veridist.engine.outcome.FailureStage` at
+        which the failure occurred; must be exactly that type.
+    :returns: a :class:`~veridist.engine.outcome.FailureRecord` holding
+        ``(error.code, stage)``.
+    :raises TypeError: when ``error`` is not an :class:`EngineContractError`
+        or ``stage`` is not a :class:`FailureStage`.
+
+    Example::
+
+        >>> from veridist.engine.errors import EngineContractError, FailureCode
+        >>> from veridist.engine.provenance import failure_record_from_error
+        >>> record = failure_record_from_error(
+        ...     EngineContractError(FailureCode.CANCELLED), FailureStage.CANCELLATION
+        ... )
+        >>> (record.code.value, record.stage.value)
+        ('CANCELLED', 'cancellation')
+    """
 
     if not isinstance(error, EngineContractError):
         raise TypeError("error must be an EngineContractError")
@@ -467,10 +1178,26 @@ def failure_record_from_error(
 
 
 def _range_value(value: RowRange) -> list[int]:
+    """Project one :class:`~veridist.engine.outcome.RowRange` to ``[start, stop]``.
+
+    The canonical JSON form of a range is the two-integer list; the tuple
+    structure never reaches the wire.
+    """
     return [value.start, value.stop]
 
 
 def _coverage_value(value: KnownCoverage | UnknownMissingRanges) -> dict[str, object]:
+    """Project a coverage object to its canonical dict.
+
+    Both coverage kinds share ``accepted_chunk_count``,
+    ``empty_chunk_count``, ``processed_ranges`` (as ``[start, stop]`` pairs)
+    and ``processed_row_count``.  A :class:`KnownCoverage` adds ``extent``,
+    ``kind: "known"``, ``missing_ranges`` and ``missing_row_count``; an
+    :class:`UnknownMissingRanges` instead carries ``kind:
+    "unknown_missing_ranges"`` and the typed ``reason`` code -- it has no
+    extent because the final extent was never learned.  Key order here is
+    irrelevant: the serializer sorts keys at dump time.
+    """
     common: dict[str, object] = {
         "accepted_chunk_count": value.accepted_chunk_count,
         "empty_chunk_count": value.empty_chunk_count,
@@ -494,6 +1221,13 @@ def _coverage_value(value: KnownCoverage | UnknownMissingRanges) -> dict[str, ob
 
 
 def _source_value(value: SourceProvenance) -> dict[str, object]:
+    """Project a :class:`SourceProvenance` to its canonical dict.
+
+    The disclosure arm is tagged: ``{"algorithm", "kind": "hash", "value"}``
+    for a :class:`SourceHash`, ``{"kind": "redacted", "reason"}`` for a
+    :class:`SourceRedaction`.  Only the opaque pseudonym, the source schema
+    tag and the typed disclosure reach the wire -- never a path or a URI.
+    """
     disclosure: dict[str, object]
     if type(value.disclosure) is SourceHash:
         disclosure = {
@@ -513,6 +1247,12 @@ def _source_value(value: SourceProvenance) -> dict[str, object]:
 
 
 def _spool_value(value: SpoolProvenance) -> dict[str, object]:
+    """Project a spool record to its canonical dict.
+
+    ``SpoolNotUsed`` becomes ``{"kind": "not_used"}``; a
+    :class:`SpoolObservation` becomes ``{"kind": "used", "disk_budget_bytes",
+    "retention", "cleanup_status"}``.  No path is ever projected.
+    """
     if type(value) is SpoolNotUsed:
         return {"kind": "not_used"}
     used = cast(SpoolObservation, value)
@@ -525,6 +1265,13 @@ def _spool_value(value: SpoolProvenance) -> dict[str, object]:
 
 
 def _execution_value(value: ExecutionObservation) -> dict[str, object]:
+    """Project an :class:`ExecutionObservation` to its canonical dict.
+
+    The nested shapes are fixed: ``adapter`` as ``{kind, version}``,
+    ``buffer`` with the five byte-bound counters, ``passes`` with
+    ``{actual_pass_count, max_passes}`` and ``spool`` via :func:`_spool_value`.
+    Enum members are projected to their ``.value`` strings.
+    """
     return {
         "adapter": {"kind": value.adapter.kind.value, "version": value.adapter.version},
         "buffer": {
@@ -546,6 +1293,12 @@ def _execution_value(value: ExecutionObservation) -> dict[str, object]:
 
 
 def _rng_value(value: RngProvenance) -> dict[str, object]:
+    """Project an :class:`RngProvenance` to its canonical dict.
+
+    ``seed`` appears only under ``EXPLICIT_SEED``; the other policies omit
+    the key entirely rather than encoding ``null``, so the wire form states
+    exactly which policy applied.
+    """
     result: dict[str, object] = {
         "algorithm_id": value.algorithm_id,
         "policy": value.policy.value,
@@ -556,6 +1309,12 @@ def _rng_value(value: RngProvenance) -> dict[str, object]:
 
 
 def _approximation_value(value: ApproximationProvenance) -> dict[str, object]:
+    """Project an approximation arm to its canonical dict.
+
+    ``ExactComputation`` becomes ``{"kind": "exact", "method_id"}``;
+    :class:`ApproximateComputation` adds ``error_contract_id`` and tags
+    ``kind: "approximate"``.
+    """
     if type(value) is ExactComputation:
         return {"kind": "exact", "method_id": value.method_id}
     approximate = cast(ApproximateComputation, value)
@@ -567,6 +1326,13 @@ def _approximation_value(value: ApproximationProvenance) -> dict[str, object]:
 
 
 def _checkpoint_value(value: CheckpointProvenance) -> dict[str, object]:
+    """Project a checkpoint record to its canonical dict.
+
+    ``CheckpointNotUsed`` becomes ``{"kind": "not_used"}``; a
+    :class:`CheckpointUsed` is projected field by field with the store kind
+    as its ``.value`` string.  The generation facts are projected, never the
+    private resume state behind them.
+    """
     if type(value) is CheckpointNotUsed:
         return {"kind": "not_used"}
     used = cast(CheckpointUsed, value)
@@ -585,7 +1351,76 @@ def _checkpoint_value(value: CheckpointProvenance) -> dict[str, object]:
 
 
 def to_canonical_json_bytes(report: ExecutionReport) -> bytes:
-    """Encode the closed report schema as deterministic compact UTF-8 JSON."""
+    """Encode the closed report schema as deterministic compact UTF-8 JSON.
+
+    The schema 1 wire form.  Top-level keys are ``approximation``,
+    ``checkpoint``, ``complete``, ``coverage``, ``estimator``, ``execution``,
+    ``rng``, ``run_id``, ``schema_version``, ``source`` and ``status``;
+    ``failure`` (``{code, stage}``) is added exactly for
+    :class:`~veridist.engine.outcome.PartialOutcome` and
+    :class:`~veridist.engine.outcome.FailedOutcome`.  Canonical order comes
+    from ``sort_keys=True`` at dump time; compact separators,
+    ``ensure_ascii=False`` and ``allow_nan=False`` make the bytes stable:
+    equal reports always encode to equal bytes, any changed fact changes the
+    bytes, and non-finite floats are refused instead of silently encoded.
+
+    :param report: the closed :class:`ExecutionReport`; must be exactly that
+        type, so an open mapping (for example a plan's provenance mapping)
+        can never be encoded.
+    :returns: the UTF-8 encoded canonical JSON.
+    :raises TypeError: when ``report`` is not an :class:`ExecutionReport`.
+
+    Example::
+
+        >>> import json
+        >>> from veridist.engine.data_source import Replayability
+        >>> from veridist.engine.delivery import AdapterKind, BufferObservation
+        >>> from veridist.engine.outcome import (
+        ...     CompleteOutcome, KnownCoverage, KnownExtent, RowRange,
+        ... )
+        >>> from veridist.engine.pass_budget import PassObservation
+        >>> from veridist.engine.provenance import (
+        ...     AdapterProvenance, CheckpointNotUsed, EstimatorProvenance,
+        ...     ExecutionObservation, ExecutionProvenance, ExecutionReport,
+        ...     ExactComputation, PublicSourceId, RngPolicy, RngProvenance,
+        ...     SourceMutationStatus, SourceProvenance, SourceRedaction,
+        ...     SourceRedactionReason, SpoolNotUsed, to_canonical_json_bytes,
+        ... )
+        >>> metadata = ExecutionProvenance(
+        ...     "1",
+        ...     "run_" + "0" * 32,
+        ...     SourceProvenance(
+        ...         PublicSourceId("src_" + "0" * 32),
+        ...         "schema-v1",
+        ...         SourceRedaction(SourceRedactionReason.POLICY),
+        ...         SourceMutationStatus.NOT_CHECKED,
+        ...     ),
+        ...     ExecutionObservation(
+        ...         AdapterProvenance(AdapterKind.CSV, "1.2.3"),
+        ...         "engine-v1",
+        ...         Replayability.REPLAYABLE,
+        ...         1,
+        ...         PassObservation(2, 1),
+        ...         BufferObservation(1024, 2048, 1024, 0, 0),
+        ...         SpoolNotUsed(),
+        ...     ),
+        ...     EstimatorProvenance("exponential", "mle", "1", "a" * 64),
+        ...     RngProvenance(RngPolicy.NO_RANDOMNESS, "none", None),
+        ...     ExactComputation("streaming-sum-v1"),
+        ...     CheckpointNotUsed(),
+        ... )
+        >>> report = ExecutionReport(
+        ...     CompleteOutcome(KnownCoverage(KnownExtent(0, 4), (RowRange(0, 4),), 2, 0)),
+        ...     metadata,
+        ... )
+        >>> data = to_canonical_json_bytes(report)
+        >>> data == to_canonical_json_bytes(report)
+        True
+        >>> data.startswith(b'{"approximation":{"kind":"exact","method_id":"streaming-sum-v1"}')
+        True
+        >>> json.loads(data)["status"], json.loads(data)["coverage"]["kind"]
+        ('complete', 'known')
+    """
 
     if type(report) is not ExecutionReport:
         raise TypeError("report must be an ExecutionReport")
@@ -631,6 +1466,24 @@ class ScalePartitionProvenance:
     ``fingerprint`` is ``None`` exactly when ``fingerprint_level`` is ``"none"``;
     such a partition is not resumable. The identifier is whatever the source calls
     the partition and, for a file source, names the file, so it is a locator.
+
+    Validation (``__post_init__``): ``partition_id`` must be a non-empty
+    ``str`` (``TypeError`` otherwise); ``ordinal`` and, when not ``None``,
+    ``rows`` must be non-negative integers; ``fingerprint_level`` must be one
+    of ``"none"``, ``"metadata"`` or ``"content"``; level ``"none"`` forbids a
+    fingerprint and every other level requires one matching
+    ``sha256:[0-9a-f]{64}`` (``ValueError`` otherwise).  The fingerprint is a
+    digest, not data: the record proves a partition's content was observed
+    without retaining any of it.
+
+    Example::
+
+        >>> from veridist.engine.provenance import ScalePartitionProvenance
+        >>> part = ScalePartitionProvenance(
+        ...     "a.parquet#0", 0, 10, "sha256:" + "c" * 64, "metadata"
+        ... )
+        >>> (part.partition_id, part.ordinal, part.rows, part.fingerprint_level)
+        ('a.parquet#0', 0, 10, 'metadata')
     """
 
     partition_id: str
@@ -640,6 +1493,13 @@ class ScalePartitionProvenance:
     fingerprint_level: str
 
     def __post_init__(self) -> None:
+        """Enforce the identifier, count, level and fingerprint rules above.
+
+        :raises TypeError: when ``partition_id`` is not a non-empty ``str``,
+            or a count or fingerprint field has the wrong type.
+        :raises ValueError: when a count is negative, the level is unknown,
+            or the level/fingerprint pairing is violated.
+        """
         if not isinstance(self.partition_id, str) or not self.partition_id:
             raise TypeError("partition ID must be a non-empty string")
         _require_non_negative_integer("ordinal", self.ordinal)
@@ -659,13 +1519,33 @@ class ScalePartitionProvenance:
 
 @dataclass(frozen=True, slots=True)
 class ScaleStateProvenance:
-    """The canonical state a scale fit was computed from: its type and its SHA-256."""
+    """The canonical state a scale fit was computed from: its type and its SHA-256.
+
+    ``state_tag`` is an allowlisted token naming the state (for example
+    ``"scale.normal"``), ``state_schema_version`` a positive integer naming
+    the state format, and ``digest_sha256`` the bare lowercase SHA-256 of the
+    state's canonical encoding.  The record proves which state the estimate
+    was derived from without retaining the state itself.
+
+    Example::
+
+        >>> from veridist.engine.provenance import ScaleStateProvenance
+        >>> state = ScaleStateProvenance("scale.normal", 1, "a" * 64)
+        >>> (state.state_tag, state.state_schema_version, len(state.digest_sha256))
+        ('scale.normal', 1, 64)
+    """
 
     state_tag: str
     state_schema_version: int
     digest_sha256: str
 
     def __post_init__(self) -> None:
+        """Require a token tag, a positive schema version and a bare digest.
+
+        :raises TypeError: when any field has the wrong type.
+        :raises ValueError: when the tag is not a token, the version is not
+            positive, or the digest is not 64 lowercase hex digits.
+        """
         _require_token("state tag", self.state_tag)
         _require_positive_integer("state schema version", self.state_schema_version)
         _require_sha256("state digest", self.digest_sha256)
@@ -673,12 +1553,31 @@ class ScaleStateProvenance:
 
 @dataclass(frozen=True, slots=True)
 class ScaleEnvironmentProvenance:
-    """The numpy version and the digest of its log and exp results on a reference sample."""
+    """The numpy version and the digest of its log and exp results on a reference sample.
+
+    ``numpy_version`` is an allowlisted token and ``digest_sha256`` the bare
+    lowercase SHA-256 of the reference-sample results, so two environments
+    producing different floating-point behaviour are distinguishable in the
+    evidence without either environment's internals being retained.
+
+    Example::
+
+        >>> from veridist.engine.provenance import ScaleEnvironmentProvenance
+        >>> environment = ScaleEnvironmentProvenance("2.5.4", "b" * 64)
+        >>> (environment.numpy_version, len(environment.digest_sha256))
+        ('2.5.4', 64)
+    """
 
     numpy_version: str
     digest_sha256: str
 
     def __post_init__(self) -> None:
+        """Require a token version and a bare digest.
+
+        :raises TypeError: when either field has the wrong type.
+        :raises ValueError: when the version is not a token or the digest is
+            not 64 lowercase hex digits.
+        """
         _require_token("numpy version", self.numpy_version)
         _require_sha256("environment digest", self.digest_sha256)
 
@@ -699,6 +1598,24 @@ class ScalePassRecord:
     ``"statistics"``). ``log_low`` and ``log_high`` are the smallest and largest natural
     logarithm of a candidate of a pass over a range of candidates, and ``None`` for the
     other roles.
+
+    Validation (``__post_init__``): the role must be one of the eight names
+    above; ``points`` a non-negative integer; ``log_low``/``log_high`` either
+    both ``None`` or both finite ``float`` (a ``bool`` or a non-finite value
+    is a ``TypeError``) with ``log_low <= log_high``; a ranged role
+    (``"grid"``, ``"expansion"``, ``"profile_window"``,
+    ``"profile_refinement"``, ``"profile_confirmation"``) must carry the
+    range and every other role must not; and ``role == "statistics"`` if and
+    only if ``points == 0``.  The record holds no data value -- only roles,
+    counts and candidate-coordinate ranges.
+
+    Example::
+
+        >>> from veridist.engine.provenance import ScalePassRecord
+        >>> first = ScalePassRecord("statistics", 0, None, None)
+        >>> grid = ScalePassRecord("grid", 8, -8.0, 8.0)
+        >>> (first.role, first.points, grid.points, grid.log_low, grid.log_high)
+        ('statistics', 0, 8, -8.0, 8.0)
     """
 
     role: str
@@ -707,6 +1624,14 @@ class ScalePassRecord:
     log_high: float | None
 
     def __post_init__(self) -> None:
+        """Enforce the role/points/range matrix described above.
+
+        :raises TypeError: when ``log_low`` or ``log_high`` is neither
+            ``None`` nor a finite ``float``.
+        :raises ValueError: when the role is unknown, a count is negative,
+            the range is inverted or half-given, the range does not belong to
+            the role, or the statistics/points equivalence is violated.
+        """
         if self.role not in _SCALE_PASS_ROLES:
             raise ValueError("pass role is not one of the scale pass roles")
         _require_non_negative_integer("points", self.points)
@@ -731,6 +1656,28 @@ class ScalePassProvenance:
     bounds the plan published before the first read, ``pass_count`` the number of reads
     the fit made and ``records`` one record per read in order. The record holds no data
     value.
+
+    Validation (``__post_init__``): the three plan counts are positive
+    integers and ``pass_count`` a non-negative one; ``minimum_passes <=
+    maximum_passes``; ``pass_budget >= minimum_passes``; ``records`` must be
+    a ``tuple`` of :class:`ScalePassRecord`; ``pass_count == len(records)``;
+    and ``pass_count <= min(pass_budget, maximum_passes)``.
+
+    Example::
+
+        >>> from veridist.engine.provenance import ScalePassProvenance, ScalePassRecord
+        >>> plan = ScalePassProvenance(
+        ...     8,
+        ...     3,
+        ...     17,
+        ...     2,
+        ...     (
+        ...         ScalePassRecord("statistics", 0, None, None),
+        ...         ScalePassRecord("grid", 8, -8.0, 8.0),
+        ...     ),
+        ... )
+        >>> (plan.pass_budget, plan.minimum_passes, plan.maximum_passes, plan.pass_count)
+        (8, 3, 17, 2)
     """
 
     pass_budget: int
@@ -740,6 +1687,14 @@ class ScalePassProvenance:
     records: tuple[ScalePassRecord, ...]
 
     def __post_init__(self) -> None:
+        """Enforce the budget/bound/count consistency above.
+
+        :raises TypeError: when a count has the wrong type or ``records`` is
+            not a ``tuple`` of :class:`ScalePassRecord`.
+        :raises ValueError: when the bounds are inverted, the budget is below
+            the minimum, ``pass_count`` disagrees with ``records`` or exceeds
+            the budget or the plan maximum.
+        """
         _require_positive_integer("pass_budget", self.pass_budget)
         _require_positive_integer("minimum_passes", self.minimum_passes)
         _require_positive_integer("maximum_passes", self.maximum_passes)
@@ -766,6 +1721,16 @@ class ScaleSpoolPartitionProvenance:
     ordinal as its :class:`ScalePartitionProvenance`), ``rows`` the number of values
     written and ``digest_sha256`` the SHA-256 of those values as little-endian binary64,
     in the order they were written. The record holds no path and no data value.
+
+    Validation (``__post_init__``): ``ordinal`` and ``rows`` non-negative
+    integers, ``digest_sha256`` 64 lowercase hex digits.
+
+    Example::
+
+        >>> from veridist.engine.provenance import ScaleSpoolPartitionProvenance
+        >>> spooled = ScaleSpoolPartitionProvenance(0, 10, "a" * 64)
+        >>> (spooled.ordinal, spooled.rows, len(spooled.digest_sha256))
+        (0, 10, 64)
     """
 
     ordinal: int
@@ -773,6 +1738,13 @@ class ScaleSpoolPartitionProvenance:
     digest_sha256: str
 
     def __post_init__(self) -> None:
+        """Require non-negative counts and a bare SHA-256 digest.
+
+        :raises TypeError: when a count is not an ``int`` or the digest is
+            not a ``str``.
+        :raises ValueError: when a count is negative or the digest is not 64
+            lowercase hex digits.
+        """
         _require_non_negative_integer("ordinal", self.ordinal)
         _require_non_negative_integer("rows", self.rows)
         _require_sha256("spool digest", self.digest_sha256)
@@ -785,12 +1757,35 @@ class ScaleSpoolProvenance:
     ``row_count`` is the total of the partition rows and ``partitions`` has one record
     per partition in canonical order. Every read of the spool was checked against these
     digests.
+
+    Validation (``__post_init__``): ``row_count`` a non-negative integer;
+    ``partitions`` a ``tuple`` of :class:`ScaleSpoolPartitionProvenance`; and
+    ``row_count == sum(item.rows for item in partitions)`` -- the total is
+    derived from the records, never trusted separately.
+
+    Example::
+
+        >>> from veridist.engine.provenance import (
+        ...     ScaleSpoolPartitionProvenance, ScaleSpoolProvenance,
+        ... )
+        >>> spool = ScaleSpoolProvenance(
+        ...     10, (ScaleSpoolPartitionProvenance(0, 10, "a" * 64),)
+        ... )
+        >>> (spool.row_count, spool.partitions[0].ordinal)
+        (10, 0)
     """
 
     row_count: int
     partitions: tuple[ScaleSpoolPartitionProvenance, ...]
 
     def __post_init__(self) -> None:
+        """Enforce the record type and the row-total identity above.
+
+        :raises TypeError: when ``row_count`` is not an ``int`` or
+            ``partitions`` is not a ``tuple`` of spool partition records.
+        :raises ValueError: when ``row_count`` is negative or disagrees with
+            the total of the partition rows.
+        """
         _require_non_negative_integer("row_count", self.row_count)
         if type(self.partitions) is not tuple or any(
             type(item) is not ScaleSpoolPartitionProvenance for item in self.partitions
@@ -809,6 +1804,20 @@ class ScaleExecutionPassProvenance:
     ``tasks`` is the number of partitions and ``retries`` how many times a partition was read
     again after a transient error. ``downgrade`` is the reason the pass was read serially
     though the fit asked for threads or processes, and ``None`` when it was not.
+
+    Validation (``__post_init__``): ``executor`` one of the three names;
+    ``workers`` positive; ``tasks`` and ``retries`` non-negative; ``downgrade``
+    ``None`` or one of the six known reasons (``single_partition``,
+    ``single_use_source``, ``engine_managed``, ``in_memory_data``,
+    ``undeclared_source``, ``spool_first_pass``); a serial pass has exactly one
+    worker; and only a serial pass may carry a downgrade.
+
+    Example::
+
+        >>> from veridist.engine.provenance import ScaleExecutionPassProvenance
+        >>> item = ScaleExecutionPassProvenance("threads", 4, 6, 1, None)
+        >>> (item.executor, item.workers, item.tasks, item.retries, item.downgrade)
+        ('threads', 4, 6, 1, None)
     """
 
     executor: str
@@ -818,6 +1827,13 @@ class ScaleExecutionPassProvenance:
     downgrade: str | None
 
     def __post_init__(self) -> None:
+        """Enforce the executor vocabulary and the serial/downgrade rules above.
+
+        :raises TypeError: when a count has the wrong type.
+        :raises ValueError: when the executor or downgrade name is unknown, a
+            count is out of range, a serial pass has more than one worker, or a
+            non-serial pass carries a downgrade.
+        """
         if self.executor not in _SCALE_EXECUTORS:
             raise ValueError("executor must be serial, threads or processes")
         _require_positive_integer("workers", self.workers)
@@ -842,6 +1858,23 @@ class ScaleExecutionProvenance:
     passes and ``downgrade`` the reason of the first downgraded pass, if any. A request is
     capped by the cores of the host and by the number of partitions, so the effective count
     can be lower without a downgrade. The record holds no data value and no path.
+
+    Validation (``__post_init__``): the executor vocabulary and positive
+    ``requested_workers`` as above; the serial executor has one worker;
+    ``passes`` is a ``tuple`` of :class:`ScaleExecutionPassProvenance`; no
+    pass used more workers than were requested; a pass without a downgrade
+    used the requested executor; and the serial executor never downgrades.
+
+    Example::
+
+        >>> from veridist.engine.provenance import (
+        ...     ScaleExecutionPassProvenance, ScaleExecutionProvenance,
+        ... )
+        >>> execution = ScaleExecutionProvenance(
+        ...     "threads", 8, (ScaleExecutionPassProvenance("threads", 4, 6, 1, None),)
+        ... )
+        >>> (execution.effective_workers, execution.retries, execution.downgrade)
+        (4, 1, None)
     """
 
     executor: str
@@ -849,6 +1882,15 @@ class ScaleExecutionProvenance:
     passes: tuple[ScaleExecutionPassProvenance, ...]
 
     def __post_init__(self) -> None:
+        """Enforce the request vocabulary and the per-pass consistency above.
+
+        :raises TypeError: when a count has the wrong type or ``passes`` is
+            not a ``tuple`` of execution pass records.
+        :raises ValueError: when the executor name or ``requested_workers``
+            is invalid, the serial rules are violated, a pass exceeded the
+            requested workers, an un-downgraded pass used a different
+            executor, or the serial executor carried a downgrade.
+        """
         if self.executor not in _SCALE_EXECUTORS:
             raise ValueError("executor must be serial, threads or processes")
         _require_positive_integer("requested_workers", self.requested_workers)
@@ -868,14 +1910,17 @@ class ScaleExecutionProvenance:
 
     @property
     def effective_workers(self) -> int:
+        """The most workers any pass used; ``1`` when there are no passes."""
         return max((item.workers for item in self.passes), default=1)
 
     @property
     def retries(self) -> int:
+        """The total transient re-reads across all passes."""
         return sum(item.retries for item in self.passes)
 
     @property
     def downgrade(self) -> str | None:
+        """The reason of the first downgraded pass, or ``None``."""
         return next((item.downgrade for item in self.passes if item.downgrade is not None), None)
 
 
@@ -888,6 +1933,18 @@ class ScaleCheckpointPassProvenance:
     read, and ``reused`` is then every partition. Otherwise ``reused`` partitions had a
     committed state that was used without reading them and ``read`` partitions were read
     and committed in this run (fewer than the rest when the run ended with a failure).
+
+    Validation (``__post_init__``): ``pass_index``, ``partitions``, ``reused``
+    and ``read`` non-negative integers; ``replayed`` a ``bool``;
+    ``reused + read <= partitions``; and a replayed pass reuses every
+    partition and reads none.
+
+    Example::
+
+        >>> from veridist.engine.provenance import ScaleCheckpointPassProvenance
+        >>> step = ScaleCheckpointPassProvenance(0, 2, False, 1, 1)
+        >>> (step.pass_index, step.partitions, step.reused, step.read)
+        (0, 2, 1, 1)
     """
 
     pass_index: int
@@ -897,6 +1954,14 @@ class ScaleCheckpointPassProvenance:
     read: int
 
     def __post_init__(self) -> None:
+        """Enforce the counts, the bool and the replay rules above.
+
+        :raises TypeError: when a count is not an ``int`` or ``replayed`` is
+            not a ``bool``.
+        :raises ValueError: when a count is negative, ``reused + read``
+            exceeds ``partitions``, or a replayed pass did not reuse every
+            partition and read none.
+        """
         _require_non_negative_integer("pass_index", self.pass_index)
         _require_non_negative_integer("partitions", self.partitions)
         _require_non_negative_integer("reused", self.reused)
@@ -921,6 +1986,27 @@ class ScaleCheckpointProvenance:
     were read again, and ``restarted`` says the stored passes of a multi-pass fit were
     discarded because of that. ``passes`` has one record per data pass in order. The record
     holds no path, partition identifier, fingerprint or state.
+
+    Validation (``__post_init__``): ``store_kind`` a token and
+    ``store_format_version`` a positive integer; ``job_digest_sha256`` a bare
+    SHA-256; ``resumed``, ``incremental`` and ``restarted`` ``bool``; the three
+    partition-change counts non-negative; ``passes`` a ``tuple`` of
+    :class:`ScaleCheckpointPassProvenance` numbered from zero in order; a job
+    that was started (``resumed`` false) has nothing to reuse or amend;
+    added/removed partitions require an incremental fit; and a restart
+    follows from at least one recomputed partition.
+
+    Example::
+
+        >>> from veridist.engine.provenance import (
+        ...     ScaleCheckpointPassProvenance, ScaleCheckpointProvenance,
+        ... )
+        >>> checkpoint = ScaleCheckpointProvenance(
+        ...     "sqlite_partition", 2, "a" * 64, True, False, 0, 0, 0, False,
+        ...     (ScaleCheckpointPassProvenance(0, 2, False, 1, 1),),
+        ... )
+        >>> (checkpoint.reused_partitions, checkpoint.read_partitions, checkpoint.replayed_passes)
+        (1, 1, 0)
     """
 
     store_kind: str
@@ -935,6 +2021,17 @@ class ScaleCheckpointProvenance:
     passes: tuple[ScaleCheckpointPassProvenance, ...]
 
     def __post_init__(self) -> None:
+        """Enforce the store identity, the flags and the reuse rules above.
+
+        :raises TypeError: when a field has the wrong type (including a
+            non-``bool`` flag or a ``passes`` that is not a tuple of
+            checkpoint pass records).
+        :raises ValueError: when the store version is not positive, the
+            digest is not a bare SHA-256, a count is negative, the pass
+            indexes are not ``0..n-1`` in order, a fresh job claims reuse or
+            amendments, added/removed partitions appear without an
+            incremental fit, or a restart has no recomputed partition.
+        """
         _require_token("store kind", self.store_kind)
         _require_positive_integer("store_format_version", self.store_format_version)
         _require_sha256("job digest", self.job_digest_sha256)
@@ -996,6 +2093,46 @@ class ScaleProvenance:
     used and ``None`` for a fit that used none; its partitions are those of
     ``partitions``. ``execution`` is the record of the executor a fit was given and ``None``
     for a fit that was given none. The record holds no data value and no path.
+
+    Version compatibility: ``schema_version`` must be exactly
+    :data:`SCALE_PROVENANCE_SCHEMA_VERSION` (``"2"``); the schema 1
+    :class:`ExecutionProvenance` refuses ``"2"`` and this record refuses
+    ``"1"``, so the two evidence families can never be confused.
+
+    Validation (``__post_init__``) beyond the nested records' own checks:
+    ``source_kind`` a token; ``partitions`` a ``tuple`` of
+    :class:`ScalePartitionProvenance` with unique ``partition_id``;
+    ``partition_count == len(partitions)``; ``row_count`` non-negative;
+    ``max_rows`` positive; ``state`` and ``environment`` typed (``state`` may
+    be ``None``); ``passes`` typed or ``None``; a spool without a checkpoint
+    holds exactly the source's partitions (same ordinals, same row total) and
+    with a checkpoint holds source partitions each at most once; and the
+    execution and checkpoint records each have one entry per data pass (one
+    when ``passes`` is ``None``), with no checkpoint pass covering more
+    partitions than the source has.
+
+    Example::
+
+        >>> from veridist.engine.provenance import (
+        ...     ScaleEnvironmentProvenance, ScalePartitionProvenance,
+        ...     ScaleProvenance, ScaleStateProvenance,
+        ... )
+        >>> record = ScaleProvenance(
+        ...     "2",
+        ...     "parquet",
+        ...     (
+        ...         ScalePartitionProvenance(
+        ...             "a.parquet#0", 0, 10, "sha256:" + "c" * 64, "metadata"
+        ...         ),
+        ...     ),
+        ...     1,
+        ...     10,
+        ...     4096,
+        ...     ScaleStateProvenance("scale.normal", 1, "a" * 64),
+        ...     ScaleEnvironmentProvenance("2.5.4", "b" * 64),
+        ... )
+        >>> (record.schema_version, record.partition_count, record.row_count)
+        ('2', 1, 10)
     """
 
     schema_version: str
@@ -1012,6 +2149,18 @@ class ScaleProvenance:
     checkpoint: ScaleCheckpointProvenance | None = None
 
     def __post_init__(self) -> None:
+        """Pin schema 2 and enforce the cross-record consistency above.
+
+        :raises ValueError: when ``schema_version`` is not ``"2"``, the
+            partition list disagrees with ``partition_count`` or repeats an
+            identifier, a count or cap is out of range, the spool does not
+            match the source's partitions or rows, or the execution or
+            checkpoint records disagree with the pass count or the partition
+            count.
+        :raises TypeError: when ``source_kind`` is not a ``str``, a nested
+            record has the wrong type, or one of the optional records is
+            present with the wrong type.
+        """
         if self.schema_version != SCALE_PROVENANCE_SCHEMA_VERSION:
             raise ValueError("unsupported scale provenance schema version")
         _require_token("source kind", self.source_kind)
@@ -1062,7 +2211,55 @@ class ScaleProvenance:
 
 
 def scale_provenance_to_canonical_json_bytes(record: ScaleProvenance) -> bytes:
-    """Encode a schema 2 scale record as deterministic compact UTF-8 JSON."""
+    """Encode a schema 2 scale record as deterministic compact UTF-8 JSON.
+
+    The schema 2 wire form.  Always-present keys: ``environment``,
+    ``max_rows``, ``partition_count``, ``partitions``, ``row_count``,
+    ``schema_version``, ``source_kind`` and ``state`` (``null`` when the data
+    were refused).  Optional keys -- ``passes``, ``spool``, ``checkpoint``,
+    ``execution`` -- appear exactly when the corresponding record is present,
+    so an absent feature leaves no trace in the bytes.  As in schema 1,
+    canonical order comes from ``sort_keys=True``, separators are compact,
+    ``ensure_ascii=False`` keeps non-ASCII identifiers as UTF-8 and
+    ``allow_nan=False`` refuses non-finite floats; equal records always
+    encode to equal bytes.
+
+    :param record: the closed :class:`ScaleProvenance`; must be exactly that
+        type, so a schema 1 :class:`ExecutionProvenance` or an open mapping
+        can never be encoded here.
+    :returns: the UTF-8 encoded canonical JSON.
+    :raises TypeError: when ``record`` is not a :class:`ScaleProvenance`.
+
+    Example::
+
+        >>> import json
+        >>> from veridist.engine.provenance import (
+        ...     ScaleEnvironmentProvenance, ScalePartitionProvenance,
+        ...     ScaleProvenance, ScaleStateProvenance,
+        ...     scale_provenance_to_canonical_json_bytes,
+        ... )
+        >>> record = ScaleProvenance(
+        ...     "2",
+        ...     "parquet",
+        ...     (
+        ...         ScalePartitionProvenance(
+        ...             "a.parquet#0", 0, 10, "sha256:" + "c" * 64, "metadata"
+        ...         ),
+        ...     ),
+        ...     1,
+        ...     10,
+        ...     4096,
+        ...     ScaleStateProvenance("scale.normal", 1, "a" * 64),
+        ...     ScaleEnvironmentProvenance("2.5.4", "b" * 64),
+        ... )
+        >>> data = scale_provenance_to_canonical_json_bytes(record)
+        >>> data.startswith(b'{"environment":{"digest_sha256":"')
+        True
+        >>> data == scale_provenance_to_canonical_json_bytes(record)
+        True
+        >>> json.loads(data)["source_kind"], json.loads(data)["state"]["state_tag"]
+        ('parquet', 'scale.normal')
+    """
 
     if type(record) is not ScaleProvenance:
         raise TypeError("record must be a ScaleProvenance")

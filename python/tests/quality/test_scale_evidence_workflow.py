@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from typing import Any
@@ -159,10 +161,18 @@ class ScaleEngineEvidenceWorkflowTests(unittest.TestCase):
         self.assertEqual(output, str(checker["run"]).split("--artifact")[1].split()[0])
 
     def test_the_flag_the_workflow_passes_is_one_the_tools_accept(self) -> None:
+        # The tools' own argument parsers, not their source text: whatever the
+        # workflow passes must be a flag the parser actually accepts.
         for name in ("run_scale_engine_evidence.py", "check_scale_engine_evidence.py"):
             with self.subTest(tool=name):
-                source = (TOOLS / name).read_text(encoding="utf-8")
-                self.assertIn('"--top-rung"', source)
+                result = subprocess.run(
+                    [sys.executable, str(TOOLS / name), "--help"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("--top-rung", result.stdout)
 
     def test_the_candidate_is_bound_and_the_checkout_is_clean_before_measuring(self) -> None:
         job = _jobs()["scale-engine-evidence"]

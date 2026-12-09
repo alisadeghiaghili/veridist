@@ -49,7 +49,15 @@ def _verify_fitters(
     fitters: Mapping[FamilyId, _Fitter],
     options: Mapping[FamilyId, frozenset[str]],
 ) -> None:
-    """Fail at import if the registry and the fit tables disagree."""
+    """Fail at import if the registry and the fit tables disagree.
+
+    :param registry: the family registry whose ``FIT``-advertising families
+        must be matched exactly.
+    :param fitters: the per-family fit-function table.
+    :param options: the per-family accepted-option table.
+    :raises RuntimeError: when either table's family set differs from the
+        registry's ``FIT``-advertising families (checked once at import).
+    """
 
     advertised = {family for family, spec in registry.items() if spec.supports(Operation.FIT)}
     if set(fitters) != advertised or set(options) != advertised:
@@ -81,7 +89,45 @@ def fit(
     does not accept raises ``TypeError`` naming it.
 
     The result is a :class:`~veridist.families.results.FitSuccess` or a
-    :class:`~veridist.families.results.FitFailure`.
+    :class:`~veridist.families.results.FitFailure`.  Each family's estimator
+    (closed form vs. search, and the search ranges), its full failure-code
+    taxonomy with the exact condition per code, its accepted observation
+    kinds, its keyword contracts and its convergence semantics are documented
+    on the family's own fit function:
+    :func:`~veridist.families.exponential.fit_exponential`,
+    :func:`~veridist.families.gamma.fit_gamma`,
+    :func:`~veridist.families.weibull.fit_weibull`,
+    :func:`~veridist.families.lognormal.fit_lognormal`,
+    :func:`~veridist.families.gumbel.fit_gumbel_right` and
+    :func:`~veridist.families.normal.fit_normal`.
+
+    :param family: the family to fit, as a ``FamilyId`` or its string value.
+    :param observations: the observations for that family; consumed by the
+        family's fit function.
+    :param options: family-specific keyword options -- ``frequency_weights``,
+        ``analytic_weights``, ``censoring``, ``truncation`` for every family
+        except ``exponential`` (which takes none), plus ``fixed_shape`` for
+        ``weibull_min`` only.
+    :returns: the family's ``FitSuccess`` (converged MLE) or ``FitFailure``
+        (typed statistical non-estimate).
+    :raises TypeError: when ``family`` is not a ``FamilyId`` or a known
+        family string, when an option is not accepted by the family, or --
+        forwarded from the family fit -- when the observations or weights have
+        the wrong types.
+    :raises ValueError: when ``family`` is a string naming no evaluated
+        family, or -- forwarded from the family fit -- on keyword conflicts
+        such as a ``frequency_weights`` length mismatch.
+
+    Example::
+
+        >>> from veridist import ExactLifetime, fit
+        >>> result = fit("exponential", [ExactLifetime(1.0), ExactLifetime(3.0)])
+        >>> round(result.rate, 6)
+        0.5
+        >>> fit("exponential", [], frequency_weights=[1])
+        Traceback (most recent call last):
+            ...
+        TypeError: fit('exponential') got unexpected option(s): 'frequency_weights'
     """
 
     spec = FAMILY_REGISTRY.lookup(family)

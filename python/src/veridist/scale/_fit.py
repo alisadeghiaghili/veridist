@@ -40,7 +40,11 @@ refusal of the value policy (:class:`~veridist.scale._errors.ScaleSourceError`) 
 state (:class:`~veridist.scale._errors.ScaleStateError`) are raised, never turned into a
 fit failure, with one exception that mirrors the in-memory fit: for ``gamma``,
 ``lognormal`` and ``weibull_min`` a value that is not strictly positive is the failure
-``INVALID_SUPPORT``, reported with the number of rows the source holds.
+``INVALID_SUPPORT``, reported with the number of rows the source holds. The count is the
+exact total the partition metadata states when every partition declares its row count;
+otherwise it is read back from a source that can be read again; a source that can be
+read only once and declares no row count reports the rows the fold had yielded when it
+refused, because such a source cannot be read again to count it.
 
 Checkpoint. ``checkpoint=`` (a path, or a ``SQLitePartitionStore`` of
 :mod:`veridist.scale._partition_store`) keeps the exact state of every partition, and the
@@ -161,12 +165,26 @@ class ScaleFitResult:
     success or a failure). ``scale`` records where the numbers came from: the source
     kind, the partitions with their fingerprints, the row count, the batch cap, the
     digest of the canonical state and the numeric environment digest.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale import NumpySource, fit
+        >>> result = fit(NumpySource(np.array([1.0, 2.0, 3.0])), "exponential")
+        >>> result.scale.row_count, type(result.fit).__name__
+        (3, 'ExponentialFitSuccess')
     """
 
     fit: FitSuccess | FitFailure
     scale: ScaleProvenance
 
     def __post_init__(self) -> None:
+        """Refuse a fit that is not a family result or a record that is not a scale one.
+
+        :raises TypeError: when ``fit`` is not a :class:`FitSuccess` or
+            :class:`FitFailure`, or ``scale`` is not exactly a
+            :class:`~veridist.engine.provenance.ScaleProvenance`.
+        """
         if not isinstance(self.fit, FitSuccess | FitFailure):
             raise TypeError("fit must be a family fit success or failure")
         if type(self.scale) is not ScaleProvenance:
@@ -175,7 +193,15 @@ class ScaleFitResult:
 
 @dataclass(frozen=True, slots=True)
 class _Plan:
-    """What one supported family needs: its state, its estimator and its support failure."""
+    """What one supported family needs: its state, its estimator and its support failure.
+
+    ``state_type`` is the family's exact state class, ``estimate`` the function that
+    computes the family's result from a folded state
+    (:mod:`veridist.scale._estimates`) and ``invalid_support`` the function that
+    builds the family's ``INVALID_SUPPORT`` failure for a given row count, or
+    ``None`` for the families whose support refusal is the propagated
+    :class:`~veridist.scale._errors.ScaleStateError`.
+    """
 
     state_type: type[Any]
     estimate: Callable[[Any], FitSuccess | FitFailure]
@@ -183,10 +209,22 @@ class _Plan:
 
 
 def _gamma_invalid_support(rows: int) -> FitFailure:
+    """The gamma ``INVALID_SUPPORT`` failure: a value that is not strictly positive.
+
+    :param rows: the number of rows the source holds (the three-tier count of
+        :func:`fit`).
+    :returns: the :class:`~veridist.families.gamma.GammaFitFailure` with that count.
+    """
     return GammaFitFailure(GammaFitFailureCode.INVALID_SUPPORT, rows, rows, 0)
 
 
 def _lognormal_invalid_support(rows: int) -> FitFailure:
+    """The lognormal ``INVALID_SUPPORT`` failure: a value that is not strictly positive.
+
+    :param rows: the number of rows the source holds (the three-tier count of
+        :func:`fit`).
+    :returns: the :class:`~veridist.families.lognormal.LognormalFitFailure` with that count.
+    """
     return LognormalFitFailure(LognormalFitFailureCode.INVALID_SUPPORT, rows, rows, 0)
 
 
@@ -212,7 +250,18 @@ _MULTI_PASS_PILOTS: Final[dict[FamilyId, type[PilotState]]] = {
 
 
 def _state_schema(*schemas: tuple[str, int]) -> str:
-    """The tags and schema versions of the states a family keeps, as one component."""
+    """The tags and schema versions of the states a family keeps, as one component.
+
+    :param schemas: one ``(tag, version)`` pair per state the job stores.
+    :returns: the pairs joined with commas as ``"<tag>:<version>"``; a change of
+        any state schema changes the job identity.
+
+    Example::
+
+        >>> from veridist.scale._fit import _state_schema
+        >>> _state_schema(("scale.exponential", 1), ("scale.profile_accumulator", 1))
+        'scale.exponential:1,scale.profile_accumulator:1'
+    """
 
     return ",".join(f"{tag}:{version}" for tag, version in schemas)
 
@@ -227,7 +276,21 @@ def _open_checkpoint(
     *,
     multi_pass: bool,
 ) -> CheckpointRun:
-    """Start or resume the job of this fit in the store (the partitions are resumable)."""
+    """Start or resume the job of this fit in the store (the partitions are resumable).
+
+    :param request: the validated checkpoint request.
+    :param family: the family (or ``"inference:<kind>"`` for an inference job).
+    :param source: the source whose class names the ``source_kind`` component and
+        whose ``column`` attribute (when it has one) is the column component.
+    :param max_rows: the batch cap of the fit.
+    :param partitions: the resumable partitions of the source.
+    :param state_schema: the state schema component (:func:`_state_schema`).
+    :param multi_pass: whether the family is multi-pass (its plan is a component).
+    :returns: the open :class:`~veridist.scale._checkpoint.CheckpointRun`.
+    :raises ScaleCheckpointError: for a job that exists, differs from the stored
+        one or has partitions that changed, are gone or joined; nothing is read
+        or written when any of these is raised.
+    """
 
     identity = job_identity(
         family=family.value,
@@ -242,7 +305,17 @@ def _open_checkpoint(
 
 
 def _count_rows(source: Source, partitions: tuple[Partition, ...], max_rows: int) -> int:
-    """The number of rows the partitions hold, by reading them under the value policy."""
+    """The number of rows the partitions hold, by reading them under the value policy.
+
+    The second tier of the ``INVALID_SUPPORT`` count: for a source that declares no
+    row count and can be read again.
+
+    :param source: reads the partitions.
+    :param partitions: the partitions of the source.
+    :param max_rows: the batch cap.
+    :returns: the total number of rows yielded.
+    :raises ScaleSourceError: the value-policy refusals of the source, as any read.
+    """
 
     return sum(
         int(batch.shape[0])
@@ -251,7 +324,38 @@ def _count_rows(source: Source, partitions: tuple[Partition, ...], max_rows: int
     )
 
 
+def _known_rows(partitions: tuple[Partition, ...]) -> int | None:
+    """The exact row total the partition metadata states, or ``None`` when any hides it.
+
+    The first tier of the ``INVALID_SUPPORT`` count: the metadata is exact when
+    every partition declares its row count, so no read is needed.
+
+    :param partitions: the partitions of the source.
+    :returns: the total, or ``None`` when at least one partition declares no row
+        count.
+
+    Example::
+
+        >>> from veridist.scale._fit import _known_rows
+        >>> from veridist.scale._sources import FingerprintLevel, Partition
+        >>> declared = Partition("a", 0, 3, None, FingerprintLevel.NONE)
+        >>> hidden = Partition("b", 1, None, None, FingerprintLevel.NONE)
+        >>> _known_rows((declared,))
+        3
+        >>> _known_rows((declared, hidden)) is None
+        True
+    """
+
+    total = 0
+    for partition in partitions:
+        if partition.rows is None:
+            return None
+        total += partition.rows
+    return total
+
+
 def _partition_record(partition: Partition) -> ScalePartitionProvenance:
+    """The provenance record of one partition: its id, ordinal, rows, fingerprint and level."""
     return ScalePartitionProvenance(
         partition.id,
         partition.ordinal,
@@ -276,6 +380,31 @@ def build_provenance(
 
     ``state`` is the record of the canonical state the numbers were derived from, if any. The
     fit and the inference computed from a fit build their records here.
+
+    :param source: the source the computation read.
+    :param partitions: its partitions, in canonical order.
+    :param row_count: the number of rows the computation read.
+    :param state: the state record, or ``None`` when no state exists (the data
+        were refused).
+    :param max_rows: the batch cap.
+    :param passes: the pass record of a multi-pass computation, or ``None``.
+    :param spool: the spool record, or ``None``.
+    :param execution: the executor record, or ``None``.
+    :param checkpoint: the checkpoint record, or ``None``.
+    :returns: the :class:`~veridist.engine.provenance.ScaleProvenance`: the source
+        kind (``"numpy"``, ``"arrow"``, ``"parquet"``, ``"polars"``, ``"duckdb"``
+        or ``"custom"``), the partitions, the counts and the environment digest.
+        No data value and no path is in it.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale import NumpySource
+        >>> from veridist.scale._fit import build_provenance
+        >>> source = NumpySource(np.array([1.0, 2.0]))
+        >>> record = build_provenance(source, source.partitions(), 2, None, 1024)
+        >>> record.source_kind, record.row_count, record.partition_count
+        ('numpy', 2, 1)
     """
 
     return ScaleProvenance(
@@ -305,6 +434,13 @@ def _provenance(
     execution: ScaleExecutionProvenance | None = None,
     checkpoint: ScaleCheckpointProvenance | None = None,
 ) -> ScaleProvenance:
+    """:func:`build_provenance` with the state record derived from ``state`` itself.
+
+    ``state`` is the folded state (or ``None`` when the data were refused); its
+    tag, schema version and the digest of its canonical bytes become the state
+    record.
+    """
+
     state_record = None
     if state is not None:
         state_record = ScaleStateProvenance(
@@ -410,6 +546,74 @@ def fit(
     without a checkpoint, ``incremental`` without ``resume`` and ``allow_removed`` without
     ``incremental``); see :mod:`veridist.scale._checkpoint`. See the module documentation for
     the result and the refusals.
+
+    :param source: the source of exact observations; must provide ``partitions()``
+        and ``batches()``.
+    :param family: the family to fit: a :class:`~veridist.families.registry.FamilyId`
+        or its string value.
+    :param max_rows: the rows of one batch, at least 1.
+    :param pass_budget: how many times the source may be read, at least 1.
+    :param spool: the spool policy, or ``None``.
+    :param executor: ``None``, ``"serial"``, ``"threads"`` or an executor instance.
+    :param checkpoint: the store or path, or ``None``.
+    :param resume: whether a store that holds a job continues it.
+    :param incremental: whether partitions that joined the source are accepted
+        (one-pass families only).
+    :param recompute_changed: whether a partition whose fingerprint changed is
+        read again and its state replaced.
+    :param allow_removed: whether a partition that is gone is excluded
+        (with ``incremental``).
+    :returns: the :class:`ScaleFitResult`: the in-memory result type of the family
+        and the scale provenance of the run.
+    :raises TypeError: for a family that is not a :class:`FamilyId` or string, a
+        source that is not a :class:`Source`, a spool that is neither a policy nor
+        ``None``, an unresolvable executor or a checkpoint flag that is not a
+        ``bool``.
+    :raises ValueError: for an unknown family name, a ``max_rows`` or ``pass_budget``
+        out of range, or the checkpoint flag combinations above.
+    :raises PassBudgetError: with ``PASS_BUDGET_INSUFFICIENT`` for a budget below
+        the least the multi-pass plan needs, or ``PASS_BUDGET_EXCEEDED`` for a run
+        that would need a pass beyond the budget; no estimate is returned in
+        either case.
+    :raises ScaleSourceError: for the value-policy refusals of the source,
+        ``SPOOL_REQUIRED`` for a single-use source without a spool, and the
+        checkpoint refusals of a changed, missing or added partition.
+    :raises ScaleStateError: for the state refusals (``NON_FINITE_VALUE``,
+        ``OBSERVATION_LIMIT_EXCEEDED``, ``TOTAL_NOT_REPRESENTABLE``,
+        ``INCOMPATIBLE_STATE`` and the stored-state codes), with the one
+        exception below.
+
+    The one exception mirrors the in-memory fit: for ``gamma``, ``lognormal`` and
+    ``weibull_min`` a value that is not strictly positive is the ``INVALID_SUPPORT``
+    failure, not a raised error. Its row count is the three-tier count: the exact
+    total the partition metadata states when every partition declares its row
+    count; otherwise, for a source that can be read again, the rows read back
+    under the value policy; for a source that can be read only once and declares no
+    row count, the rows the fold had yielded when it refused, because such a source
+    cannot be read again to count them.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale import NumpySource, fit
+        >>> result = fit(NumpySource(np.array([1.0, 2.0, 3.0])), "exponential")
+        >>> result.scale.row_count
+        3
+        >>> result.fit.rate
+        0.5
+        >>> type(result.fit).__name__
+        'ExponentialFitSuccess'
+        >>> result = fit(NumpySource(np.array([1.0, -2.0])), "gamma")
+        >>> type(result.fit).__name__, str(result.fit.code), result.fit.observation_count
+        ('GammaFitFailure', 'INVALID_SUPPORT', 2)
+        >>> fit("not a source", "exponential")
+        Traceback (most recent call last):
+            ...
+        TypeError: source must provide partitions() and batches()
+        >>> fit(NumpySource(np.array([1.0])), "no_such_family")
+        Traceback (most recent call last):
+            ...
+        ValueError: unknown evaluated family
     """
 
     spec = FAMILY_REGISTRY.lookup(family)
@@ -435,15 +639,28 @@ def fit(
             request, spec.id, source, bound, partitions, schema, multi_pass=False
         )
     engine = PassEngine(resolved, bound, opened)
+    rows_read: list[int] | None = None
+    job = FoldJob(plan.state_type)
+    if is_single_use(source):
+        # A source that can be read only once cannot be read again to count its rows
+        # after a refusal; the fold reports how far it got through this sink instead.
+        rows_read = [0]
+        job = FoldJob(plan.state_type, rows_read)
     try:
         with engine:
-            state = engine.run(source, partitions, FoldJob(plan.state_type))
+            state = engine.run(source, partitions, job)
     except ScaleStateError as error:
         if error.code is not ScaleStateErrorCode.VALUE_OUT_OF_SUPPORT or (
             plan.invalid_support is None
         ):
             raise
-        rows = _count_rows(source, partitions, bound)
+        rows = _known_rows(partitions)
+        if rows is None:
+            rows = (
+                rows_read[0]
+                if rows_read is not None
+                else _count_rows(source, partitions, bound)
+            )
         return ScaleFitResult(
             plan.invalid_support(rows),
             _provenance(

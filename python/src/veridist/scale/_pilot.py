@@ -60,6 +60,7 @@ def _bits(value: float | None) -> int:
 
 
 def _from_bits(bits: int) -> float:
+    """The float of a signed 64-bit pattern (the inverse of :func:`_bits`)."""
     return float(struct.unpack("<d", struct.pack("<q", bits))[0])
 
 
@@ -76,6 +77,15 @@ class PilotState(ABC):
     maximum: float | None
 
     def __post_init__(self) -> None:
+        """Guard the constructor: the count, the sum it implies and the extremes.
+
+        ``TypeError`` for a ``count`` or ``total_units`` that is not a built-in
+        integer, or for a non-empty state whose extremes are not floats; ``ValueError``
+        for a count outside ``0 .. MAX_OBSERVATION_COUNT``, a sum beyond
+        ``count * MAX_ELEMENT_UNITS``, an empty state that carries a sum or an
+        extreme, a non-finite extreme, a minimum above the maximum, or a zero extreme
+        stored as ``-0.0``.
+        """
         if type(self.count) is not int or type(self.total_units) is not int:
             raise TypeError("count and total must be built-in integers")
         if not 0 <= self.count <= MAX_OBSERVATION_COUNT:
@@ -112,6 +122,17 @@ class PilotState(ABC):
 
         ``TypeError`` or ``ValueError`` for a wrong container, dtype or shape;
         ``ScaleStateError`` for a non-finite value or a count beyond ``2**64 - 1``.
+
+        Example::
+
+            >>> import numpy as np
+            >>> from veridist.scale._pilot import GumbelPilotState
+            >>> state = GumbelPilotState.empty().update(np.array([1.0, 2.0]))
+            >>> stats = state.finalize()
+            >>> (stats.count, stats.total.rounded, stats.minimum, stats.maximum)
+            (2, 3.0, 1.0, 2.0)
+            >>> GumbelPilotState.from_bytes(state.to_bytes()) == state
+            True
         """
 
         values = float64_batch(batch)
@@ -144,6 +165,11 @@ class PilotState(ABC):
 
     @classmethod
     def _combined(cls, left: PilotState, right: PilotState) -> Self:
+        """The state of both operands: counts and sums added, extremes combined.
+
+        An empty operand contributes nothing, so the result depends on the multiset
+        of the observations only and not on which operand was which.
+        """
         if left.count == 0:
             return cls(right.count, right.total_units, right.minimum, right.maximum)
         if right.count == 0:
@@ -209,6 +235,20 @@ class WeibullPilotState(PilotState):
 
     @staticmethod
     def _term(values: Any) -> Any:
+        """``numpy.log(x)`` when every value is positive, else all zeros.
+
+        A value that is not strictly positive is not an error of the state: it
+        contributes nothing to the sum, and the minimum tells the fit that the
+        support is invalid.
+
+        Example::
+
+            >>> import numpy as np
+            >>> from veridist.scale._pilot import WeibullPilotState
+            >>> stats = WeibullPilotState.empty().update(np.array([-1.0, 2.0])).finalize()
+            >>> (stats.count, stats.total.rounded, stats.minimum, stats.maximum)
+            (2, 0.0, -1.0, 2.0)
+        """
         np = numpy_module()
         if (values > 0.0).all():
             return logarithms(values)
@@ -223,6 +263,7 @@ class GumbelPilotState(PilotState):
 
     @staticmethod
     def _term(values: Any) -> Any:
+        """The observation itself: the state sums ``x``."""
         return values
 
 

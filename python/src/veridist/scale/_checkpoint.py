@@ -107,7 +107,16 @@ HINT_CHANGED: Final = (
 
 @dataclass(frozen=True, slots=True)
 class CheckpointRequest:
-    """What ``fit`` was asked to checkpoint: the store and how to treat what it holds."""
+    """What ``fit`` was asked to checkpoint: the store and how to treat what it holds.
+
+    ``store`` is the :class:`~veridist.scale._partition_store.SQLitePartitionStore`
+    (or the store a path argument opened); ``resume`` continues a job the store
+    already holds instead of refusing it; ``incremental`` accepts partitions that
+    joined the source (one-pass families only); ``recompute_changed`` reads again
+    a partition whose fingerprint changed; ``allow_removed`` excludes a partition
+    that is gone (with ``incremental``). :func:`resolve_checkpoint` builds it from
+    the validated arguments; nothing is created or opened before it exists.
+    """
 
     store: SQLitePartitionStore
     resume: bool
@@ -117,6 +126,13 @@ class CheckpointRequest:
 
 
 def _flag(name: str, value: object) -> bool:
+    """The checkpoint flag ``value``, or a ``TypeError`` naming ``name``.
+
+    :param name: the argument's name, for the message.
+    :param value: the object to check.
+    :returns: ``value`` when it is a built-in ``bool``.
+    :raises TypeError: for any other object (``bool`` only: an ``int`` is refused).
+    """
     if type(value) is not bool:
         raise TypeError(f"{name} must be a bool")
     return value
@@ -135,6 +151,29 @@ def resolve_checkpoint(
     ``str``). ``TypeError`` for another type or a flag that is not a ``bool``; ``ValueError``
     for a flag without a checkpoint, for ``incremental`` without ``resume`` and for
     ``allow_removed`` without ``incremental``. Nothing is created or opened here.
+
+    :param checkpoint: the store or path, or ``None`` for no checkpoint.
+    :param resume: whether a store that holds a job continues it.
+    :param incremental: whether partitions that joined the source are accepted.
+    :param recompute_changed: whether a changed partition is read again.
+    :param allow_removed: whether a partition that is gone is excluded.
+    :returns: the :class:`CheckpointRequest`, or ``None`` when ``checkpoint`` is
+        ``None`` and no flag is set.
+    :raises TypeError: for a checkpoint of another type or a flag that is not a
+        ``bool``.
+    :raises ValueError: for a flag without a checkpoint, ``incremental`` without
+        ``resume`` or ``allow_removed`` without ``incremental``.
+
+    Example::
+
+        >>> from veridist.scale._checkpoint import resolve_checkpoint
+        >>> resolve_checkpoint(None, False, False, False, False) is None
+        True
+        >>> try:
+        ...     resolve_checkpoint(None, True, False, False, False)
+        ... except ValueError as error:
+        ...     print(error)
+        resume, incremental, recompute_changed and allow_removed need a checkpoint
     """
 
     flags = (
@@ -163,14 +202,43 @@ def resolve_checkpoint(
 
 
 def require_resumable(partitions: Sequence[Partition]) -> None:
-    """Refuse a source with a partition that has no fingerprint: ``SOURCE_REVISION_UNAVAILABLE``."""
+    """Refuse a source with a partition that has no fingerprint: ``SOURCE_REVISION_UNAVAILABLE``.
+
+    A partition without a fingerprint (an Arrow stream, a Polars plan, a DuckDB
+    relation) cannot be recognised again, so nothing can be checkpointed over it;
+    the refusal comes before any read and changes nothing.
+
+    :param partitions: the partitions of the source.
+    :returns: ``None`` when every partition has a fingerprint.
+    :raises ScaleCheckpointError: with ``SOURCE_REVISION_UNAVAILABLE`` for the
+        first partition without one.
+
+    Example::
+
+        >>> from veridist.scale._checkpoint import require_resumable
+        >>> from veridist.scale._sources import FingerprintLevel, Partition
+        >>> require_resumable((Partition("p", 0, None, None, FingerprintLevel.NONE),))
+        Traceback (most recent call last):
+            ...
+        veridist.scale._errors.ScaleCheckpointError: SOURCE_REVISION_UNAVAILABLE
+    """
 
     if not all(partition.resumable for partition in partitions):
         raise ScaleCheckpointError(ScaleCheckpointErrorCode.SOURCE_REVISION_UNAVAILABLE)
 
 
 def refuse_incremental(request: CheckpointRequest, *, multi_pass: bool) -> None:
-    """``INCREMENTAL_UNSUPPORTED`` for an incremental request on a multi-pass family."""
+    """``INCREMENTAL_UNSUPPORTED`` for an incremental request on a multi-pass family.
+
+    A new partition changes the sums of every pass of a multi-pass family, so an
+    incremental fit cannot continue one; the refusal comes before any read.
+
+    :param request: the validated checkpoint request.
+    :param multi_pass: whether the family is multi-pass.
+    :returns: ``None`` when the request is supported.
+    :raises ScaleCheckpointError: with ``INCREMENTAL_UNSUPPORTED`` when
+        ``request.incremental`` and ``multi_pass``.
+    """
 
     if request.incremental and multi_pass:
         raise ScaleCheckpointError(ScaleCheckpointErrorCode.INCREMENTAL_UNSUPPORTED)
@@ -178,12 +246,21 @@ def refuse_incremental(request: CheckpointRequest, *, multi_pass: bool) -> None:
 
 @dataclass(frozen=True, slots=True)
 class JobIdentity:
-    """The named components of a job and their digest."""
+    """The named components of a job and their digest.
+
+    ``components`` holds the nine components of the identity in
+    :data:`COMPONENT_NAMES` order, each as a ``(name, value)`` pair; the values
+    are compared exactly on a resume. ``digest`` is the SHA-256 of the canonical
+    record of the pairs — the job's name in the store and in provenance. It
+    covers the numeric environment, so it is stable within one environment and
+    not printed anywhere a value could leak.
+    """
 
     components: tuple[tuple[str, str], ...]
 
     @property
     def digest(self) -> str:
+        """The lowercase hex SHA-256 of the components' canonical record (64 digits)."""
         return sha256(
             canonical_digest(*(item for pair in self.components for item in pair)).encode("ascii")
         ).hexdigest()
@@ -199,7 +276,45 @@ def job_identity(
     state_schema: str,
     plan: tuple[object, ...] | None,
 ) -> JobIdentity:
-    """The identity of the job a fit is: see the module documentation for its components."""
+    """The identity of the job a fit is: see the module documentation for its components.
+
+    The executor, the number of workers, the spool, the pass budget and the order
+    in which partitions are read are **not** components: the result does not
+    depend on them, which is what a resume relies on. ``column`` is ``None`` for a
+    source without one and a digest when there is; ``fingerprint_level`` is the
+    sorted set of the partitions' levels; ``plan`` is ``None`` for a one-pass
+    family and the canonical digest of the plan constants for a multi-pass one.
+    ``environment`` is the :func:`~veridist.scale._environment.numeric_environment_digest`.
+
+    :param family: the family name (``"inference:<kind>"`` for an inference job).
+    :param column: the projected column, or ``None``.
+    :param source_kind: the provenance name of the source class.
+    :param max_rows: the batch cap of the fit.
+    :param partitions: the partitions of the source (their levels are a component).
+    :param state_schema: the tags and schema versions of the states the job keeps.
+    :param plan: the plan constants, or ``None`` for a one-pass family.
+    :returns: the :class:`JobIdentity` of the job.
+
+    Example::
+
+        >>> from veridist.scale._checkpoint import job_identity
+        >>> from veridist.scale._sources import FingerprintLevel, Partition
+        >>> identity = job_identity(
+        ...     family="exponential",
+        ...     column=None,
+        ...     source_kind="numpy",
+        ...     max_rows=1024,
+        ...     partitions=(
+        ...         Partition("p", 0, 3, "sha256:" + "0" * 64, FingerprintLevel.CONTENT),
+        ...     ),
+        ...     state_schema="scale.exponential:1",
+        ...     plan=None,
+        ... )
+        >>> identity.components[0], len(identity.components)
+        (('family', 'exponential'), 9)
+        >>> len(identity.digest)  # the value is environment-bound, the shape is not
+        64
+    """
 
     levels = ",".join(sorted({partition.fingerprint_level.value for partition in partitions}))
     values = {
@@ -217,6 +332,12 @@ def job_identity(
 
 
 def _entry(partition: Partition) -> ManifestEntry:
+    """The manifest entry of ``partition``: its id, fingerprint and level.
+
+    :param partition: a partition with a fingerprint (the caller has checked).
+    :returns: the :class:`~veridist.scale._partition_store.ManifestEntry` the
+        store compares on a resume.
+    """
     assert partition.fingerprint is not None
     return ManifestEntry(partition.id, partition.fingerprint, partition.fingerprint_level.value)
 
@@ -241,6 +362,18 @@ class PassCheckpoint:
         replayed: bytes | None,
         reused: dict[int, bytes],
     ) -> None:
+        """One pass of a checkpointed fit, as the parent sees it.
+
+        :param run: the checkpoint of the fit.
+        :param index: the pass index.
+        :param key: the digest of the pass descriptor (the exact parameters).
+        :param descriptor: the JSON record of the pass parameters.
+        :param partitions: the partitions of the pass, in canonical order.
+        :param replayed: the merged state from the ledger, or ``None`` when the
+            pass must run.
+        :param reused: the committed states of the partitions that were not read,
+            by ordinal; emptied by :meth:`take_reused`.
+        """
         self._run = run
         self._index = index
         self._key = key
@@ -263,13 +396,23 @@ class PassCheckpoint:
         ``reused`` holds them by ordinal until then. Each is handed over once and is no
         longer held by this record once it has been yielded, so the caller can merge it and
         drop it.
+
+        :returns: an iterator of the stored state bytes, in ordinal order.
         """
 
         for ordinal in sorted(self.reused):
             yield self.reused.pop(ordinal)
 
     def commit(self, outcome: TaskOutcome) -> None:
-        """Commit the state one partition task returned; the parent is the only writer."""
+        """Commit the state one partition task returned; the parent is the only writer.
+
+        The state is stored under the pass index, the pass key and the partition's
+        identity; the partition's fingerprint is committed with it, so a resume
+        recognises the state or refuses it.
+
+        :param outcome: the task outcome: the partition ordinal and its state bytes.
+        :returns: ``None``; the store holds the state from then on.
+        """
 
         partition = self._partitions[outcome.ordinal]
         self._run.store.commit_partition(
@@ -282,7 +425,15 @@ class PassCheckpoint:
         self._read += 1
 
     def finish(self, merged: bytes) -> None:
-        """Commit the completed pass to the ledger (and keep only the latest pass's states)."""
+        """Commit the completed pass to the ledger (and keep only the latest pass's states).
+
+        A replayed pass is not committed again: the ledger already holds it. For a
+        multi-pass fit the partition states of earlier passes are pruned, since
+        only the latest pass's states are ever reused.
+
+        :param merged: the exact merge of every partition state of the pass.
+        :returns: ``None``; the pass is in the ledger from then on.
+        """
 
         if self.replayed is None:
             self._run.store.commit_pass(
@@ -290,7 +441,11 @@ class PassCheckpoint:
             )
 
     def record(self) -> ScaleCheckpointPassProvenance:
-        """What this pass did with the store."""
+        """What this pass did with the store.
+
+        :returns: the :class:`~veridist.engine.provenance.ScaleCheckpointPassProvenance`
+            record: replayed, or how many partitions were reused and read.
+        """
 
         if self.replayed is not None:
             return ScaleCheckpointPassProvenance(self._index, self._total, True, self._total, 0)
@@ -300,12 +455,26 @@ class PassCheckpoint:
 
 
 def _fingerprint(partition: Partition) -> tuple[str, str]:
+    """The partition's fingerprint and level, as the store stores them.
+
+    :param partition: a partition with a fingerprint (the caller has checked).
+    :returns: the ``(fingerprint, level)`` pair committed with its state.
+    """
+
     entry = _entry(partition)
     return entry.fingerprint, entry.level
 
 
 class CheckpointRun:
-    """The checkpoint of one fit: its job, its ledger and the records of its passes."""
+    """The checkpoint of one fit: its job, its ledger and the records of its passes.
+
+    One store belongs to one job; :meth:`open` starts it or resumes the one the
+    store holds, and every refusal precedes every read and changes nothing.
+    :meth:`begin_pass` looks at what the store holds for one pass of a job and
+    returns the :class:`PassCheckpoint` the parent drives; :meth:`provenance`
+    records the job and what was reused, read and replayed (no path, partition
+    identifier, fingerprint or state).
+    """
 
     def __init__(
         self,
@@ -320,6 +489,19 @@ class CheckpointRun:
         recomputed: int,
         restarted: bool,
     ) -> None:
+        """A run whose job is open; built by :meth:`open`, which did the refusals.
+
+        :param request: the validated checkpoint request.
+        :param identity: the job's identity.
+        :param partitions: the partitions of the source, in canonical order.
+        :param multi_pass: whether the family keeps only the latest pass's states.
+        :param resumed: whether the store already held the job.
+        :param added: partitions that joined the source (incremental).
+        :param removed: partitions that left the source (allow_removed).
+        :param recomputed: partitions read again because they changed.
+        :param restarted: whether the stored passes of a multi-pass fit were
+            discarded (a changed partition makes every stored pass stale).
+        """
         self.store = request.store
         self.multi_pass = multi_pass
         self._request = request
@@ -344,7 +526,56 @@ class CheckpointRun:
     ) -> CheckpointRun:
         """Start the job, or resume the one the store holds; refusals precede every read.
 
-        The partitions must all be resumable (:func:`require_resumable`).
+        With ``resume=False`` a store that already holds a job is refused
+        (``JOB_EXISTS``); an existing one is never overwritten. With
+        ``resume=True`` a changed partition is ``PARTITION_CHANGED`` (the typed
+        source error) unless ``recompute_changed`` asks for it to be read again,
+        a gone partition is ``PARTITION_MISSING`` unless ``allow_removed``, and a
+        new one is ``PARTITION_ADDED`` unless ``incremental``. The partitions must
+        all be resumable (:func:`require_resumable`).
+
+        :param request: the validated checkpoint request.
+        :param identity: the job's identity, compared exactly on a resume.
+        :param partitions: the partitions of the source, in canonical order.
+        :param multi_pass: whether the family is multi-pass.
+        :returns: the open :class:`CheckpointRun`.
+        :raises ScaleCheckpointError: with ``SOURCE_REVISION_UNAVAILABLE``,
+            ``JOB_EXISTS``, ``JOB_MISMATCH`` (naming the differing components),
+            ``PARTITION_MISSING`` or ``PARTITION_ADDED``; ``ScaleSourceError``
+            with ``PARTITION_CHANGED`` for a changed partition. Nothing is read
+            or written when any of these is raised.
+
+        Example::
+
+            >>> import os
+            >>> import shutil
+            >>> import tempfile
+            >>> from veridist.scale._checkpoint import (
+            ...     CheckpointRequest,
+            ...     CheckpointRun,
+            ...     job_identity,
+            ... )
+            >>> from veridist.scale._partition_store import SQLitePartitionStore
+            >>> from veridist.scale._sources import FingerprintLevel, Partition
+            >>> directory = tempfile.mkdtemp()
+            >>> store = SQLitePartitionStore(os.path.join(directory, "job.db"))
+            >>> partitions = (
+            ...     Partition("p0", 0, 3, "sha256:" + "0" * 64, FingerprintLevel.CONTENT),
+            ... )
+            >>> identity = job_identity(
+            ...     family="exponential", column=None, source_kind="numpy",
+            ...     max_rows=1024, partitions=partitions,
+            ...     state_schema="scale.exponential:1", plan=None,
+            ... )
+            >>> request = CheckpointRequest(store, False, False, False, False)
+            >>> run = CheckpointRun.open(request, identity, partitions, multi_pass=False)
+            >>> run.provenance().resumed
+            False
+            >>> CheckpointRun.open(request, identity, partitions, multi_pass=False)
+            Traceback (most recent call last):
+                ...
+            veridist.scale._errors.ScaleCheckpointError: JOB_EXISTS
+            >>> shutil.rmtree(directory, ignore_errors=True)
         """
 
         store = request.store
@@ -401,7 +632,21 @@ class CheckpointRun:
     def begin_pass(self, index: int, job: Job, partitions: Sequence[Partition]) -> PassCheckpoint:
         """Look at what the store holds for pass ``index`` of ``job`` over ``partitions``.
 
-        ``LEDGER_MISMATCH`` if the ledger has this pass with other parameters.
+        A pass the ledger holds is replayed from it: nothing is read and nothing
+        is merged, but it still counts as a pass of the budget. Otherwise the
+        partitions that have a committed state under the pass's exact parameters
+        are reused and the rest are pending. A pass in the ledger with other
+        parameters is a refusal.
+
+        :param index: the pass index the planner derived.
+        :param job: the fold job of the pass (its ``checkpoint_key`` is the
+            descriptor the states are stored under).
+        :param partitions: the partitions of the pass, in canonical order.
+        :returns: the :class:`PassCheckpoint` the parent drives.
+        :raises ScaleCheckpointError: with ``LEDGER_MISMATCH`` when the ledger
+            holds this pass with other parameters.
+        :raises ScaleSourceError: with ``PARTITION_CHANGED`` when a committed
+            state was computed from different bytes than the partition now has.
         """
 
         descriptor = json.dumps(job.checkpoint_key(), separators=(",", ":"))
@@ -422,7 +667,13 @@ class CheckpointRun:
         return step
 
     def provenance(self) -> ScaleCheckpointProvenance:
-        """The record of the checkpoint: the job, what was reused, read and replayed."""
+        """The record of the checkpoint: the job, what was reused, read and replayed.
+
+        :returns: the :class:`~veridist.engine.provenance.ScaleCheckpointProvenance`:
+            the store kind and format version, the job digest, the resume and
+            amendment counts and one record per pass. No path, partition
+            identifier, fingerprint or state is in it.
+        """
 
         return ScaleCheckpointProvenance(
             STORE_KIND,
@@ -439,7 +690,15 @@ class CheckpointRun:
 
 
 def _usable(partition: Partition, state: StoredState) -> bytes:
-    """The committed state of ``partition`` if it was computed from what it is now."""
+    """The committed state of ``partition`` if it was computed from what it is now.
+
+    :param partition: the partition the state is claimed for.
+    :param state: the stored state: bytes, fingerprint and level.
+    :returns: the state bytes.
+    :raises ScaleSourceError: with ``PARTITION_CHANGED`` (and the fixed hint)
+        when the state's fingerprint or level differs from the partition's: the
+        data behind the stored state is no longer what it was computed from.
+    """
 
     if (state.fingerprint, state.level) != _fingerprint(partition):
         raise ScaleSourceError(ScaleSourceErrorCode.PARTITION_CHANGED, HINT_CHANGED)

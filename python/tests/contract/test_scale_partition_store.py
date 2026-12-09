@@ -139,6 +139,39 @@ class JobTests(StoreCase):
         )
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_a_losing_creator_never_discards_a_committed_job(self) -> None:
+        # A creator whose existence check ran before another creator's commit finds the
+        # committed job inside its own transaction: JOB_EXISTS is raised and the
+        # committed file and job are left untouched — the stale check does not
+        # authorize removing content this call did not write.
+        self.started()
+        committed = self.store.read_job()
+        racer = SQLitePartitionStore(self.path)
+        with mock.patch.object(SQLitePartitionStore, "_exists", return_value=False):
+            self.expect(
+                racer.create_job, ScaleCheckpointErrorCode.JOB_EXISTS, "f" * 64, COMPONENTS, ()
+            )
+        self.assertEqual(self.store.read_job(), committed)
+
+    def test_a_losing_creator_never_discards_foreign_content(self) -> None:
+        # The same race against a store that holds foreign tables: the refusal stands
+        # and the foreign content survives.
+        sqlite3.connect(self.path).close()
+        execute(self.path, "CREATE TABLE foreign_table (x INTEGER)")
+        racer = SQLitePartitionStore(self.path)
+        with mock.patch.object(SQLitePartitionStore, "_exists", return_value=False):
+            self.expect(
+                racer.create_job,
+                ScaleCheckpointErrorCode.STORE_FORMAT_UNSUPPORTED,
+                "f" * 64,
+                COMPONENTS,
+                (),
+            )
+        names = {
+            row[0] for row in rows(self.path, "SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        self.assertEqual(names, {"foreign_table"})
+
     def test_the_parent_directories_are_made(self) -> None:
         store = SQLitePartitionStore(self.root / "a" / "b" / "job.db")
         store.create_job("d" * 64, COMPONENTS, MANIFEST)
@@ -748,6 +781,24 @@ class StorageFailureTests(StoreCase):
                 error = self.expect(call, ScaleCheckpointErrorCode.STORE_STORAGE_FAILED, *arguments)
                 self.assertTrue((error.detail or "").startswith("SQLITE_CANTOPEN"))
                 self.assertNotIn(str(self.root), str(error))
+
+    def test_a_read_racing_a_deletion_is_refused_and_creates_no_file(self) -> None:
+        # Reads open mode=rw: a database that the existence check has since lost is
+        # a storage failure, and the read never leaves an empty database behind.
+        for call, arguments in (
+            (self.store.read_job, ()),
+            (self.store.read_pass, (0, KEY)),
+            (self.store.read_ledger, ()),
+        ):
+            with (
+                self.subTest(call=call.__name__),
+                mock.patch.object(SQLitePartitionStore, "_exists", return_value=True),
+            ):
+                error = self.expect(
+                    call, ScaleCheckpointErrorCode.STORE_STORAGE_FAILED, *arguments
+                )
+                self.assertTrue((error.detail or "").startswith("SQLITE_CANTOPEN"))
+                self.assertFalse(self.path.exists())
 
     def test_a_file_that_is_not_a_database_is_a_storage_failure(self) -> None:
         self.path.write_bytes(b"this is not a database" * 100)

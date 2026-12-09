@@ -64,7 +64,17 @@ _SMALL_SHIFT: Final = 126
 
 
 def _window_units(values: Any) -> int:
-    """``sum(x * x)`` in units of ``2**-1074``, for ``|x|`` in ``[2**-480, 2**500)`` or zero."""
+    """``sum(x * x)`` in units of ``2**-1074``, for ``|x|`` in ``[2**-480, 2**500)`` or zero.
+
+    The Dekker window of the module documentation: every product is split into an
+    exact rounded part ``p`` and an exact rounding error ``e``, and both are added
+    exactly by :class:`~veridist.scale._accumulator.ExactSum`. The caller has
+    checked that every value is in the safe window (or is zero), so no term
+    underflows and nothing overflows.
+
+    :param values: one-dimensional float64 array inside the safe window.
+    :returns: the exact sum of squares as an integer number of units of ``2**-1074``.
+    """
 
     np = numpy_module()
     # In-place form of: h = (C*x) - ((C*x) - x); l = x - h; p = x*x;
@@ -91,7 +101,25 @@ def squares_units(values: Any) -> int:
     """The exact ``sum(x * x)`` of a finite float64 array, in units of ``2**-2148``.
 
     ``values`` is a one-dimensional float64 ``numpy.ndarray`` of finite numbers (the
-    caller has checked that). An empty array gives zero.
+    caller has checked that). An empty array gives zero. Nothing is rounded, nothing
+    underflows and nothing overflows whatever the magnitudes: values outside
+    ``[2**-480, 2**500)`` are scaled by an exact power of two first (the module
+    documentation proves the result is exact), and the result depends only on the
+    multiset of the values, never on their order or batching.
+
+    :param values: one-dimensional float64 array of finite values.
+    :returns: ``sum(x * x)`` as an exact integer number of units of ``2**-2148``.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale._squares import squares_units
+        >>> squares_units(np.array([3.0])) == 9 * 2**2148  # exact, not approximate
+        True
+        >>> squares_units(np.array([1.0, 2.0])) == squares_units(np.array([2.0, 1.0]))
+        True
+        >>> squares_units(np.array([], dtype=np.float64))
+        0
     """
 
     np = numpy_module()

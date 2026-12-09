@@ -73,18 +73,66 @@ NOISE_UNIT: Final = 2.0**-40
 
 
 def noise_allowance(count: int) -> float:
-    """The deviance that rounding of exact sums to binary64 can move a profile by."""
+    """The deviance that rounding of exact sums to binary64 can move a profile by.
+
+    Every reported endpoint is re-evaluated from exact sums read at that very
+    point, so this is the scale the surrogate's accuracy is judged against: two
+    degrees agree when they differ by less than it, and a confirmed point must
+    stay within it of the surrogate.
+
+    :param count: the number of observations.
+    :returns: ``count * NOISE_UNIT`` (``NOISE_UNIT = 2**-40``), in deviance.
+
+    Example::
+
+        >>> from veridist.scale._profile_math import noise_allowance
+        >>> noise_allowance(0)
+        0.0
+        >>> noise_allowance(1) == 2.0**-40
+        True
+    """
 
     return count * NOISE_UNIT
 
 
 def lobatto_logs(center: float, half_width: float, degree: int) -> tuple[float, ...]:
-    """The ``degree + 1`` Chebyshev-Lobatto nodes of the window, ascending, ends included."""
+    """The ``degree + 1`` Chebyshev-Lobatto nodes of the window, ascending, ends included.
+
+    Node ``i`` is ``center - half_width * cos(pi * i / degree)``: the ends are the
+    window itself and the nodes cluster at the ends, where an interpolant is least
+    accurate. Raising the degree keeps every node of the lower degree.
+
+    :param center: the middle of the window.
+    :param half_width: the half width of the window, positive.
+    :param degree: the polynomial degree; there are ``degree + 1`` nodes.
+    :returns: the nodes, ascending.
+
+    Example::
+
+        >>> from veridist.scale._profile_math import lobatto_logs
+        >>> lobatto_logs(0.0, 1.0, 1)
+        (-1.0, 1.0)
+        >>> lobatto_logs(2.0, 0.5, 1)
+        (1.5, 2.5)
+    """
 
     return tuple(center - half_width * cos(pi * (index / degree)) for index in range(degree + 1))
 
 
 def _barycentric_weights(degree: int) -> tuple[float, ...]:
+    """The barycentric weights of the Lobatto nodes of ``degree``: endpoint halves, alternating.
+
+    :param degree: the polynomial degree.
+    :returns: ``degree + 1`` weights: ``+0.5`` at each end, ``-1`` and ``+1``
+        alternating between them.
+
+    Example::
+
+        >>> from veridist.scale._profile_math import _barycentric_weights
+        >>> _barycentric_weights(2)
+        (0.5, -1.0, 0.5)
+    """
+
     return tuple(
         (-1.0 if index % 2 else 1.0) * (0.5 if index in (0, degree) else 1.0)
         for index in range(degree + 1)
@@ -93,7 +141,30 @@ def _barycentric_weights(degree: int) -> tuple[float, ...]:
 
 @dataclass(frozen=True, slots=True)
 class Surrogate:
-    """The polynomial through ``values`` at the Lobatto nodes ``logs`` of one window."""
+    """The polynomial through ``values`` at the Lobatto nodes ``logs`` of one window.
+
+    The surrogate decides where to look and never what is reported: every endpoint
+    that is reported is re-evaluated from exact sums read at that very point
+    (:mod:`veridist.scale._profile_intervals`). The degrees double with the nodes
+    nested (:data:`SURROGATE_DEGREES`), so a refinement reads only the new nodes.
+
+    Example::
+
+        >>> import math
+        >>> from veridist.scale._profile_math import Surrogate
+        >>> values = tuple(0.5 * math.cos(math.pi * i / 8) for i in range(9))
+        >>> sur = Surrogate(0.0, 1.0, 8, values)
+        >>> sur.degree, len(sur.values)
+        (8, 9)
+        >>> sur.low, sur.high
+        (-1.0, 1.0)
+        >>> sur.value(sur.logs[0]) == values[0]  # a node gives its value exactly
+        True
+        >>> sur.coarsened().degree  # the refinement reads only the new nodes
+        4
+        >>> round(sur.gap(), 12)  # the interpolant of a line is the line
+        0.0
+    """
 
     center: float
     half_width: float
@@ -101,6 +172,12 @@ class Surrogate:
     values: tuple[float, ...]
 
     def __post_init__(self) -> None:
+        """Refuse a degree that is not one of the surrogate degrees (or half the
+        lowest), a value count that does not match the degree, or a window without
+        a positive half width.
+
+        :raises ValueError: for any of the three.
+        """
         if self.degree not in (SURROGATE_DEGREES[0] // 2, *SURROGATE_DEGREES):
             raise ValueError("degree must be one of the surrogate degrees or half the lowest")
         if len(self.values) != self.degree + 1:
@@ -110,18 +187,26 @@ class Surrogate:
 
     @property
     def logs(self) -> tuple[float, ...]:
+        """The ``degree + 1`` Lobatto nodes of the window, ascending (:func:`lobatto_logs`)."""
         return lobatto_logs(self.center, self.half_width, self.degree)
 
     @property
     def low(self) -> float:
+        """The left end of the window, ``center - half_width``."""
         return self.center - self.half_width
 
     @property
     def high(self) -> float:
+        """The right end of the window, ``center + half_width``."""
         return self.center + self.half_width
 
     def value(self, point: float) -> float:
-        """The polynomial at ``point`` (barycentric form; a node gives its value exactly)."""
+        """The polynomial at ``point`` (barycentric form; a node gives its value exactly).
+
+        :param point: the argument; inside the window the difference of the two
+            degrees is the accuracy measure, anywhere else it is an extrapolation.
+        :returns: the interpolated value.
+        """
 
         numerator = denominator = 0.0
         for node, weight, value in zip(
@@ -135,7 +220,12 @@ class Surrogate:
         return numerator / denominator
 
     def coarsened(self) -> Surrogate:
-        """The surrogate of half the degree through every other node."""
+        """The surrogate of half the degree through every other node.
+
+        :returns: a new surrogate: the same window, the degree halved, the values
+            of this one at every second node. The difference of the two is
+            :meth:`gap`.
+        """
 
         return Surrogate(self.center, self.half_width, self.degree // 2, self.values[::2])
 
@@ -144,6 +234,10 @@ class Surrogate:
 
         Measured at the midpoints between the nodes of this degree, where an interpolant is
         least accurate.
+
+        :returns: the gap in the units of the values (deviance, for a surrogate of
+            ``psi``); the caller compares it with :data:`SURROGATE_TOLERANCE` plus
+            the noise allowance.
         """
 
         coarse = self.coarsened()
@@ -162,6 +256,13 @@ class LikelihoodForm:
 
     ``reduced_maximum`` is the log-likelihood at the maximum without the constant that does not
     depend on the parameters, that is ``n t + k W - n psi - n`` at the maximum.
+
+    Example::
+
+        >>> from veridist.scale._profile_math import LikelihoodForm
+        >>> form = LikelihoodForm(4, -2.0, 1.0)
+        >>> form.deviance(0.0, 0.0)  # 2 * (1 + 2 + 0 + 4)
+        14.0
     """
 
     count: int
@@ -169,7 +270,16 @@ class LikelihoodForm:
     reduced_maximum: float
 
     def deviance(self, point: float, psi: float) -> float:
-        """The profile deviance at ``t = point`` given ``psi = log(S0 / n)`` there."""
+        """The profile deviance at ``t = point`` given ``psi = log(S0 / n)`` there.
+
+        ``2 * (reduced_maximum - n t - exp(t) W + n psi + n)``, added with ``fsum``
+        so the terms do not lose each other's bits.
+
+        :param point: the parameter ``t = log k``.
+        :param psi: the profile value ``log(S0(k) / n)`` at ``point``.
+        :returns: ``D(t)``: twice the deviance from the maximum, non-negative at
+            the maximum itself.
+        """
 
         count = float(self.count)
         return 2.0 * fsum(
@@ -184,7 +294,29 @@ class LikelihoodForm:
 
 
 def surrogate_deviance(form: LikelihoodForm, surrogate: Surrogate, point: float) -> float:
-    """The profile deviance at ``point`` from the surrogate of ``psi``."""
+    """The profile deviance at ``point`` from the surrogate of ``psi``.
+
+    :param form: the constants of the deviance.
+    :param surrogate: the interpolated ``psi``.
+    :param point: the parameter ``t``.
+    :returns: :meth:`LikelihoodForm.deviance` at ``point`` with ``psi =
+        surrogate.value(point)``; the reported endpoint is re-evaluated from exact
+        sums, this one only decides where to look.
+
+    Example::
+
+        >>> import math
+        >>> from veridist.scale._profile_math import (
+        ...     LikelihoodForm,
+        ...     Surrogate,
+        ...     surrogate_deviance,
+        ... )
+        >>> form = LikelihoodForm(4, -2.0, 1.0)
+        >>> values = tuple(0.5 * math.cos(math.pi * i / 8) for i in range(9))
+        >>> sur = Surrogate(0.0, 1.0, 8, values)
+        >>> round(surrogate_deviance(form, sur, sur.logs[0]), 6)
+        23.471518
+    """
 
     return form.deviance(point, surrogate.value(point))
 
@@ -195,6 +327,19 @@ def root_between(function: Callable[[float], float], outside: float, inside: flo
     ``function(inside)`` is negative. The bracket is halved at most ``BISECTION_LIMIT`` times and
     stops when its midpoint is no longer strictly inside it; the midpoint of the last bracket is
     returned.
+
+    :param function: the function whose root is sought; ``function(outside) >= 0``
+        and ``function(inside) < 0``.
+    :param outside: the end where the function is at least zero.
+    :param inside: the end where the function is negative.
+    :returns: the midpoint of the final bracket: the root to the resolution the
+        bracket reached.
+
+    Example::
+
+        >>> from veridist.scale._profile_math import root_between
+        >>> round(root_between(lambda x: 2.0 - x * x, 1.0, 2.0), 10)
+        1.4142135624
     """
 
     for _ in range(BISECTION_LIMIT):
@@ -214,6 +359,19 @@ def boundary_offsets(slack: float) -> tuple[float, float]:
     ``g(s) = f(+-s) - slack`` is increasing and convex in ``s >= 0`` for both signs, so each root
     is reached by Newton steps from a start at or beyond it, which approach it monotonically. A
     slack of zero gives ``(0.0, 0.0)``.
+
+    :param slack: ``y + exp(-y) - 1`` at the boundary, ``(delta - D(t)) / (2 n)``.
+    :returns: the two offsets: the negative one first, then the positive one.
+
+    Example::
+
+        >>> import math
+        >>> from veridist.scale._profile_math import boundary_offsets
+        >>> boundary_offsets(0.0)
+        (0.0, 0.0)
+        >>> lower, upper = boundary_offsets(0.5)
+        >>> round(upper + math.exp(-upper) - 1.0, 12)  # the defining equation
+        0.5
     """
 
     if slack <= 0.0:
@@ -226,6 +384,18 @@ def _excess_function(offset: float) -> float:
 
     Below ``SERIES_LIMIT`` the series ``sum_{k>=2} (-offset)**k / k!`` is summed to
     ``SERIES_TERMS`` terms, whose truncation is far below binary64 resolution there.
+
+    :param offset: the argument; any finite value.
+    :returns: ``offset + exp(-offset) - 1``, accurate to binary64 at every
+        magnitude (the terms nearly cancel below ``SERIES_LIMIT``).
+
+    Example::
+
+        >>> from veridist.scale._profile_math import _excess_function
+        >>> _excess_function(0.0)
+        0.0
+        >>> round(_excess_function(1.0), 6)  # exp(-1)
+        0.367879
     """
 
     if abs(offset) >= SERIES_LIMIT:
@@ -239,10 +409,19 @@ def _excess_function(offset: float) -> float:
 
 
 def _offset(slack: float, sign: float) -> float:
+    """The positive root of ``_excess_function(sign * s) = slack`` for ``slack`` above zero.
+
+    Newton steps from a start at or beyond the root (the bounds in the comment
+    below), which approach it monotonically; at most ``OFFSET_ITERATIONS`` of them.
+    :func:`boundary_offsets` calls it once per sign and negates the negative one.
+    """
+
     def excess(distance: float) -> float:
+        """The defining residual ``_excess_function(sign * distance) - slack``."""
         return _excess_function(sign * distance) - slack
 
     def slope(distance: float) -> float:
+        """The derivative of the residual in ``distance`` (negative: the root is below)."""
         return -expm1(-sign * distance) * sign
 
     # Both starts are at or beyond the root: s - 1 + exp(-s) >= s - 1, so ``1 + slack`` is one for
@@ -262,7 +441,12 @@ def _offset(slack: float, sign: float) -> float:
 
 @dataclass(frozen=True, slots=True)
 class Boundary:
-    """The boundary points of the region for one ``t``: ``a_- <= a_+`` and the slack used."""
+    """The boundary points of the region for one ``t``: ``a_- <= a_+`` and the slack used.
+
+    ``lower`` and ``upper`` are the two values of ``a`` on the boundary curve at
+    this ``t`` (both ``psi`` when the profile deviance already fills the region),
+    and ``slack`` is ``(delta - D(t)) / (2 n)`` they were computed from.
+    """
 
     lower: float
     upper: float
@@ -274,6 +458,22 @@ def boundary_at(form: LikelihoodForm, delta: float, point: float, psi: float) ->
 
     A point whose profile deviance exceeds ``delta`` (by rounding, at the end of the range) has
     no slack: both boundary values are ``psi``.
+
+    :param form: the constants of the deviance.
+    :param delta: the chi-square quantile of the level, the deviance budget.
+    :param point: the parameter ``t``.
+    :param psi: the profile value ``log(S0 / n)`` at ``point``.
+    :returns: the :class:`Boundary` of the region at this ``t``.
+
+    Example::
+
+        >>> from veridist.scale._profile_math import LikelihoodForm, boundary_at
+        >>> form = LikelihoodForm(4, -2.0, 1.0)
+        >>> boundary = boundary_at(form, 30.0, 0.0, 0.0)  # slack (30 - 14) / 8
+        >>> boundary.slack
+        2.0
+        >>> boundary.lower <= 0.0 <= boundary.upper  # psi is inside the region
+        True
     """
 
     slack = max((delta - form.deviance(point, psi)) / (2.0 * form.count), 0.0)
@@ -290,12 +490,29 @@ def extremum(
     of an angle), and the best point's two neighbours bracket a golden-section search of at most
     ``GOLDEN_ITERATIONS`` iterations. The best value seen is returned, so the result is never worse
     than the scan.
+
+    :param function: the function to optimise; smooth along the boundary curve.
+    :param low: the left end of the search interval.
+    :param high: the right end of the search interval.
+    :param maximize: ``True`` for the largest value, ``False`` for the smallest.
+    :returns: ``(point, value)``: where the extremum is and its value there.
+
+    Example::
+
+        >>> from veridist.scale._profile_math import extremum
+        >>> point, value = extremum(lambda x: x * (10.0 - x), 0.0, 10.0, maximize=True)
+        >>> round(point, 9), round(value, 9)
+        (5.0, 25.0)
+        >>> point, value = extremum(lambda x: (x - 3.0) ** 2, 0.0, 6.0, maximize=False)
+        >>> round(point, 9), round(value, 9)
+        (3.0, 0.0)
     """
 
     sign = 1.0 if maximize else -1.0
     middle, half = 0.5 * (low + high), 0.5 * (high - low)
 
     def at_angle(angle: float) -> float:
+        """The scan or golden-section point of the angle: ends included, clustered there."""
         return middle - half * cos(angle)
 
     angles = [pi * index / SCAN_POINTS for index in range(SCAN_POINTS + 1)]

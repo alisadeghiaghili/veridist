@@ -315,6 +315,15 @@ class EnclosureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "at least"):
             gof.enclose(np.array([4]), 4, 0)
 
+    def test_a_non_positive_row_count_is_refused(self) -> None:
+        # enclose is directly reachable and every bound divides by rows: a refusal,
+        # never a ZeroDivisionError.
+        for rows in (0, -1):
+            with self.subTest(rows=rows), self.assertRaisesRegex(
+                ValueError, "rows must be positive"
+            ):
+                gof.enclose(np.zeros(3, dtype=np.int64), rows, 1)
+
     def test_a_perfectly_uniform_sample_has_a_zero_lower_bound(self) -> None:
         enclosure = gof.enclose(np.array([5, 0, 5]), 10, 1)
         self.assertEqual(enclosure.ks_lower, 0.0)

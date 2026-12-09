@@ -21,7 +21,15 @@ _TOKEN = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
 class FamilyId(StrEnum):
-    """Canonical identifiers for the closed evaluated-family set."""
+    """Canonical identifiers for the closed evaluated-family set.
+
+    The six members are exactly the families with a maximum-likelihood fit and the
+    full operation surface: ``normal``, ``gamma``, ``weibull_min``, ``lognormal``,
+    ``gumbel_right`` and ``exponential``.  As a string enum the value is the canonical
+    name accepted by :meth:`FamilyRegistry.resolve` and by the :func:`fit` dispatcher
+    (``veridist.families.dispatch``); declared aliases such as ``"weibull"`` resolve
+    to the same member.
+    """
 
     NORMAL = "normal"
     GAMMA = "gamma"
@@ -32,7 +40,15 @@ class FamilyId(StrEnum):
 
 
 class Operation(StrEnum):
-    """Operations that a family may explicitly support."""
+    """Operations that a family may explicitly support.
+
+    ``logpdf`` is the log-density, ``cdf`` and ``sf`` the cumulative functions, ``ppf``
+    the quantile function, ``sample`` random generation and ``fit`` the
+    maximum-likelihood fit.  A family declares the operations it plans
+    (:attr:`FamilySpec.planned_operations`) and the ones an evaluator implements now
+    (:attr:`FamilySpec.available_operations`); the two sets are checked for agreement
+    by the fit dispatcher at import.
+    """
 
     LOGPDF = "logpdf"
     CDF = "cdf"
@@ -43,7 +59,14 @@ class Operation(StrEnum):
 
 
 class Support(StrEnum):
-    """Closed support conventions shared by the scalar operations."""
+    """Closed support conventions shared by the scalar operations.
+
+    The convention decides what :meth:`FamilySpec.contains` accepts and where
+    ``logpdf`` returns ``-inf`` (a typed ``support_violation`` in
+    ``evaluate_log_density``); the cumulative operations stay defined on the whole
+    real line in every fixed-location family (``cdf`` is ``0`` and ``sf`` is ``1``
+    for ``x <= 0`` in the positive families).
+    """
 
     REAL_LINE = "real_line"
     """Every finite real value is inside the support."""
@@ -56,7 +79,12 @@ class Support(StrEnum):
 
 
 class ParameterRole(StrEnum):
-    """Closed numerical validation roles for canonical parameters."""
+    """Closed numerical validation roles for canonical parameters.
+
+    ``FINITE`` accepts every finite real scalar; ``POSITIVE`` additionally requires
+    the value to be strictly positive.  The role is what
+    :meth:`ParameterSpec.validate` and :meth:`FamilySpec.validate_parameters` enforce.
+    """
 
     FINITE = "finite"
     POSITIVE = "positive"
@@ -70,13 +98,35 @@ class ParameterSpec:
     role: ParameterRole
 
     def __post_init__(self) -> None:
+        """Reject a name or role that is not the exact built-in type.
+
+        :raises TypeError: when ``name`` is not a non-empty built-in ``str`` (a
+            subclass is rejected too) or ``role`` is not a :class:`ParameterRole`.
+        """
         if type(self.name) is not str or not self.name:
             raise TypeError("parameter name must be a non-empty built-in string")
         if type(self.role) is not ParameterRole:
             raise TypeError("parameter role must be a ParameterRole")
 
     def validate(self, value: object) -> float:
-        """Validate a finite real scalar (Python or numpy, never a bool) for this parameter."""
+        """Validate a finite real scalar (Python or numpy, never a bool) for this parameter.
+
+        :param value: the candidate parameter value.
+        :returns: ``value`` as a built-in ``float``.
+        :raises TypeError: when ``value`` is not a real scalar (bools and complex
+            numbers are rejected).
+        :raises ValueError: when the value is not finite, or is not positive for a
+            :attr:`~ParameterRole.POSITIVE` parameter.
+
+        Example::
+
+            >>> ParameterSpec("sigma", ParameterRole.POSITIVE).validate(2.5)
+            2.5
+            >>> ParameterSpec("rate", ParameterRole.POSITIVE).validate(0)
+            Traceback (most recent call last):
+                ...
+            ValueError: rate must be positive
+        """
 
         if not is_real(value):
             raise TypeError(f"{self.name} must be a real number")
@@ -117,6 +167,18 @@ class FamilySpec:
     declared_support: Support | None = None
 
     def __post_init__(self) -> None:
+        """Enforce the metadata contract at construction; the spec is immutable after.
+
+        :raises TypeError: when the id is not a :class:`FamilyId`, ``aliases`` is not
+            a ``tuple`` of built-in strings matching ``^[a-z][a-z0-9_]*$``,
+            ``parameters`` is not a non-empty ``tuple`` of :class:`ParameterSpec`
+            values, ``fixed_location`` is not a built-in real number or ``None``, or
+            either operation set is not a ``frozenset`` of :class:`Operation` values.
+        :raises ValueError: when aliases repeat each other or the canonical id,
+            parameter names are not unique, a non-zero fixed location is declared
+            (the evaluated zero-location families fix location at zero), or
+            ``declared_support`` contradicts the fixed location.
+        """
         if type(self.id) is not FamilyId:
             raise TypeError("family id must be a FamilyId")
         aliases_are_invalid = type(self.aliases) is not tuple or any(
@@ -184,21 +246,36 @@ class FamilySpec:
         return x > 0.0
 
     def supports(self, operation: Operation) -> bool:
-        """Return whether an operation has an evaluator available now."""
+        """Return whether an operation has an evaluator available now.
 
+        :raises TypeError: when ``operation`` is not an :class:`Operation`.
+        """
         if type(operation) is not Operation:
             raise TypeError("operation must be an Operation")
         return operation in self.available_operations
 
     def plans(self, operation: Operation) -> bool:
-        """Return whether an operation is declared for a later implementation wave."""
+        """Return whether an operation is declared for a later implementation wave.
 
+        :raises TypeError: when ``operation`` is not an :class:`Operation`.
+        """
         if type(operation) is not Operation:
             raise TypeError("operation must be an Operation")
         return operation in self.planned_operations
 
     def validate_parameters(self, **values: object) -> Mapping[str, float]:
-        """Validate the exact canonical parameter set without evaluating a density."""
+        """Validate the exact canonical parameter set without evaluating a density.
+
+        :param values: keyword arguments whose keys must equal the canonical parameter
+            names of the family exactly — no missing, no extra.
+        :returns: a read-only mapping from each canonical name to its validated
+            built-in ``float``.
+        :raises TypeError: when the key set differs from the canonical parameter
+            tuple, or when a value is not a real scalar (via
+            :meth:`ParameterSpec.validate`).
+        :raises ValueError: when a value is not finite or violates its role (via
+            :meth:`ParameterSpec.validate`).
+        """
 
         expected_names = tuple(parameter.name for parameter in self.parameters)
         if set(values) != set(expected_names):
@@ -220,6 +297,16 @@ class FamilyRegistry:
     _sealed: bool
 
     def __init__(self, families: tuple[FamilySpec, ...]) -> None:
+        """Build the registry from ``families``, in declared order, then seal it.
+
+        :param families: non-empty ``tuple`` of :class:`FamilySpec` values; the order
+            is the iteration order of :meth:`__iter__` and :meth:`list`.
+        :raises TypeError: when ``families`` is not a non-empty ``tuple`` of
+            :class:`FamilySpec` values.
+        :raises ValueError: on a canonical id collision, an alias collision (an id or
+            alias declared by two families) or an alias normalization collision (two
+            names that differ only in underscores).
+        """
         if type(families) is not tuple or not families:
             raise TypeError("families must be a non-empty tuple of FamilySpec values")
         if any(type(family) is not FamilySpec for family in families):
@@ -246,16 +333,18 @@ class FamilyRegistry:
         self._sealed = True
 
     def __setattr__(self, name: str, value: object) -> None:
-        """Prevent normal reassignment after construction."""
+        """Prevent normal reassignment after construction.
 
+        :raises AttributeError: once the registry is sealed (the end of ``__init__``);
+            the constructor itself assigns through the unsealed window.
+        """
         if getattr(self, "_sealed", False):
             raise AttributeError("FamilyRegistry is immutable")
         object.__setattr__(self, name, value)
 
     @property
     def families(self) -> Mapping[FamilyId, FamilySpec]:
-        """Expose the canonical mapping without mutation capability."""
-
+        """Return the read-only :class:`FamilyId` to spec mapping (a ``MappingProxyType``)."""
         return self._families
 
     def __iter__(self) -> Iterator[FamilyId]:
@@ -269,8 +358,24 @@ class FamilyRegistry:
         return self._ordered
 
     def resolve(self, name: str) -> FamilySpec:
-        """Resolve an exact canonical ID or explicitly declared alias."""
+        """Resolve an exact canonical ID or explicitly declared alias.
 
+        The lookup is exact: a name that differs in case, spelling or underscore
+        placement from a canonical id or a declared alias is unknown (an alias that
+        differs only in underscores is rejected at construction as a normalization
+        collision).
+
+        :param name: built-in ``str`` — a canonical id (``"weibull_min"``) or a
+            declared alias (``"weibull"``).
+        :returns: the matching :class:`FamilySpec`.
+        :raises TypeError: when ``name`` is not a built-in ``str``.
+        :raises ValueError: when no family declares ``name``.
+
+        Example::
+
+            >>> FAMILY_REGISTRY.resolve("weibull").id is FamilyId.WEIBULL_MIN
+            True
+        """
         if type(name) is not str:
             raise TypeError("family name must be a built-in string")
         try:
@@ -364,8 +469,13 @@ FAMILY_REGISTRY: Final = FamilyRegistry(_FAMILY_SPECS)
 
 
 def list_families() -> tuple[FamilySpec, ...]:
-    """List evaluated family metadata in canonical registry order."""
+    """List evaluated family metadata in canonical registry order.
 
+    Example::
+
+        >>> [spec.id.value for spec in list_families()]
+        ['normal', 'gamma', 'weibull_min', 'lognormal', 'gumbel_right', 'exponential']
+    """
     return FAMILY_REGISTRY.list()
 
 

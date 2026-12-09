@@ -1,4 +1,24 @@
-"""Small, explicit inference cells with caller-owned Monte Carlo randomness."""
+"""Small, explicit inference cells with caller-owned Monte Carlo randomness.
+
+The cells -- :func:`refit_monte_carlo_gof`, :func:`bootstrap_interval`,
+:func:`assess_families`, :func:`compare_models`, :func:`information_criteria`
+and :func:`summarize_calibration` -- share one admission contract.
+``observations`` must be plain, finite, exactly observed real numbers: censored
+or typed observation objects raise ``TypeError``, the lifetime families
+(``exponential``, ``gamma``, ``weibull_min``, ``lognormal``) additionally
+require strictly positive values, and a sample of more than
+:data:`REFIT_MAX_OBSERVATIONS` observations -- or a scale source -- is refused
+with :class:`RefitGofRefused`, never silently subsampled.
+
+``rng`` is always a ``numpy.random.Generator`` the caller owns and seeds:
+every cell is deterministic for a given seed, sample, family and replicate
+count, and no cell ever draws from a global or hidden generator. Failed refits
+are counted in ``failed_replicates``, never retried or hidden; when every
+replicate fails, :class:`MonteCarloRefitFailure` is raised instead of a
+summary or interval. Percentile bootstrap endpoints interpolate linearly
+between the two sorted estimates that bracket their position (the ``linear``
+method, R type 7).
+"""
 
 from __future__ import annotations
 
@@ -7,7 +27,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from importlib import import_module
 from itertools import islice
-from math import expm1, fsum, isfinite, log, sqrt
+from math import expm1, floor, fsum, isfinite, log, sqrt
 from typing import Any, Final, cast
 
 from veridist.domain._numeric import is_float, is_integer, is_real
@@ -30,6 +50,13 @@ class GofStatistic(StrEnum):
 
 
 class SelectionCode(StrEnum):
+    """Outcome of the adequacy-gated selection: one family chosen, or none.
+
+    ``SELECTED`` means the lowest-AIC candidate passed the adequacy gate;
+    ``NONE_ADEQUATE`` means no candidate's p-value reached the threshold, so
+    no family is eligible and none is selected.
+    """
+
     SELECTED = "SELECTED"
     NONE_ADEQUATE = "NONE_ADEQUATE"
 
@@ -57,11 +84,29 @@ class RefitGofRefused(VeridistError, ValueError):
     ``limit`` is the observation limit in force (``max_observations``). Nothing was simulated and
     nothing was subsampled. For data of this size use the large-n goodness-of-fit report of a scale
     fit, which reports an effect size against a threshold of the caller's and no p-value.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.inference import GofStatistic, RefitGofRefused, refit_monte_carlo_gof
+        >>> try:
+        ...     refit_monte_carlo_gof(
+        ...         observations=[1.0, 2.0, 3.0],
+        ...         family="exponential",
+        ...         statistics=frozenset({GofStatistic.KS}),
+        ...         replicates=5,
+        ...         rng=np.random.default_rng(0),
+        ...         max_observations=2,
+        ...     )
+        ... except RefitGofRefused as error:
+        ...     print(error.code, error.reason.value, error.limit)
+        SCALE_REFIT_REFUSED ROW_LIMIT_EXCEEDED 2
     """
 
     code = "SCALE_REFIT_REFUSED"
 
     def __init__(self, reason: RefitRefusedReason, limit: int) -> None:
+        """Build the refusal from its reason and the observation limit in force."""
         super().__init__(
             f"{self.code}: {reason.value}; refit Monte Carlo simulates the whole sample in every "
             f"replicate and accepts at most {limit} observations; use the large-n goodness of fit "
@@ -71,6 +116,7 @@ class RefitGofRefused(VeridistError, ValueError):
         self.limit = limit
 
     def __reduce__(self) -> tuple[type[RefitGofRefused], tuple[RefitRefusedReason, int]]:
+        """Reconstruct the refusal from ``(reason, limit)`` across pickling."""
         return (type(self), (self.reason, self.limit))
 
 
@@ -82,9 +128,26 @@ class GofFitError(VeridistError, RuntimeError):
     failure (for example ``"DEGENERATE_SAMPLE"``), ``"NOT_CONVERGED"`` when the
     fit reported no interior optimum, or ``"NOT_REPRESENTABLE"`` when the fitted
     CDF could not be evaluated at the observations.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.inference import GofFitError, GofStatistic, refit_monte_carlo_gof
+        >>> try:
+        ...     refit_monte_carlo_gof(
+        ...         observations=[1.0, 1.0, 1.0],
+        ...         family="normal",
+        ...         statistics=frozenset({GofStatistic.KS}),
+        ...         replicates=5,
+        ...         rng=np.random.default_rng(0),
+        ...     )
+        ... except GofFitError as error:
+        ...     print(error.family.value, error.code)
+        normal DEGENERATE_SAMPLE
     """
 
     def __init__(self, family: FamilyId, code: str) -> None:
+        """Build the error from the family being fitted and the failure code."""
         super().__init__(
             f"the {family.value} fit of the observed sample failed ({code}); "
             "no p-value is computed from a failed fit"
@@ -93,8 +156,56 @@ class GofFitError(VeridistError, RuntimeError):
         self.code = code
 
 
+class MonteCarloRefitFailure(VeridistError, RuntimeError):
+    """Every requested Monte Carlo refit failed, so no summary can be computed.
+
+    ``code`` is ``"MONTE_CARLO_REFITS_FAILED"`` and ``replicates`` is the number
+    of replicates that were requested: each one drew a sample from the fitted
+    model with the caller's generator and its refit declined to report a point
+    estimate.  Failed refits are counted, never retried, and no p-value or
+    bootstrap interval is computed from them.
+
+    Example::
+
+        >>> from veridist.inference import MonteCarloRefitFailure
+        >>> try:
+        ...     raise MonteCarloRefitFailure(3)
+        ... except MonteCarloRefitFailure as error:
+        ...     print(error.code, error.replicates)
+        MONTE_CARLO_REFITS_FAILED 3
+    """
+
+    code = "MONTE_CARLO_REFITS_FAILED"
+
+    def __init__(self, replicates: int) -> None:
+        """Build the failure from the number of requested replicates."""
+        super().__init__(
+            f"all Monte Carlo refits failed: every one of the {replicates} requested "
+            "replicates declined to report a refit; no summary is computed from failed refits"
+        )
+        self.replicates = replicates
+
+
 @dataclass(frozen=True, slots=True)
 class InformationCriteria:
+    """AIC and BIC computed from one log-likelihood and a declared parameter count.
+
+    :param aic: ``-2 * log_likelihood + 2 * free_parameters``.
+    :param bic: ``-2 * log_likelihood + free_parameters * ln(sample_size)``.
+    :param free_parameters: the declared count the criteria were computed from.
+
+    Example::
+
+        >>> from veridist.inference import information_criteria
+        >>> criteria = information_criteria(
+        ...     log_likelihood=-10.0, sample_size=100, free_parameters=1
+        ... )
+        >>> criteria.aic
+        22.0
+        >>> criteria.free_parameters
+        1
+    """
+
     aic: float
     bic: float
     free_parameters: int
@@ -108,6 +219,15 @@ class RefitMonteCarloGof:
     statistic's p-value -- `primary_statistic` names which one. When more
     than one statistic was requested, the other p-values are still present
     in `p_values`, but they have no standard error or interval reported here.
+
+    Example::
+
+        >>> from veridist.inference import GofStatistic, RefitMonteCarloGof
+        >>> gof = RefitMonteCarloGof(
+        ...     20, 20, 0, 0.1, (0.3, 0.9), {GofStatistic.KS: 0.6}, GofStatistic.KS
+        ... )
+        >>> gof.p_values[GofStatistic.KS]
+        0.6
     """
 
     requested_replicates: int
@@ -123,6 +243,20 @@ class RefitMonteCarloGof:
 
 @dataclass(frozen=True, slots=True)
 class ModelSelection:
+    """The outcome of the adequacy-gated selection.
+
+    ``selected_family`` is the canonical family value of the lowest-AIC
+    adequate candidate when ``code`` is :attr:`SelectionCode.SELECTED`, and
+    ``None`` when ``code`` is :attr:`SelectionCode.NONE_ADEQUATE`. Produced by
+    :func:`compare_models`.
+
+    Example::
+
+        >>> from veridist.inference import ModelSelection, SelectionCode
+        >>> ModelSelection(SelectionCode.SELECTED, "exponential").selected_family
+        'exponential'
+    """
+
     code: SelectionCode
     selected_family: str | None
 
@@ -140,6 +274,14 @@ class FamilyCandidate:
     ``"NOT_CONVERGED"`` or ``"NOT_REPRESENTABLE"``), every other value is
     ``None`` and ``adequate`` is ``False``: such a family is not eligible for
     selection.
+
+    Example::
+
+        >>> from veridist.families.registry import FamilyId
+        >>> from veridist.inference import FamilyCandidate
+        >>> row = FamilyCandidate(FamilyId.EXPONENTIAL, None, -3.0, 1, 8.0, 9.0, None, 0.4, True)
+        >>> row.adequate
+        True
     """
 
     family: FamilyId
@@ -161,6 +303,9 @@ class FamilyAssessment:
     were assessed (the caller's order, or the registry order by default).
     ``selection`` is the lowest-AIC family among the candidates whose p-value
     reached ``adequacy_threshold``, or ``NONE_ADEQUATE``.
+
+    Produced by :func:`assess_families`; see its example for a worked
+    assessment.
     """
 
     candidates: tuple[FamilyCandidate, ...]
@@ -175,6 +320,21 @@ class FamilyAssessment:
 
 @dataclass(frozen=True, slots=True)
 class CalibrationSummary:
+    """A declared-grid-only summary of how often a test rejected.
+
+    :param rejection_rate: ``rejections / replicates``.
+    :param standard_error: the declared binomial standard error
+        ``sqrt(alpha * (1 - alpha) / replicates)`` at the nominal alpha.
+    :param scope: always ``"declared_grid_only"`` -- the rate describes the
+        grid the caller simulated, not a distributional claim.
+
+    Example::
+
+        >>> from veridist.inference import CalibrationSummary
+        >>> CalibrationSummary(0.05, 0.02).rejection_rate
+        0.05
+    """
+
     rejection_rate: float
     standard_error: float
     scope: str = "declared_grid_only"
@@ -182,6 +342,22 @@ class CalibrationSummary:
 
 @dataclass(frozen=True, slots=True)
 class BootstrapInterval:
+    """A percentile bootstrap confidence interval for one fitted parameter.
+
+    ``lower`` and ``upper`` are finite real endpoints with ``lower <= upper``.
+    The three counts account for every requested replicate:
+    ``successful_replicates + failed_replicates == requested_replicates``.
+    ``method`` names the estimator and ``rng_policy`` the randomness policy;
+    see :func:`bootstrap_interval` for what produces one.
+
+    Example::
+
+        >>> from veridist.inference import BootstrapInterval
+        >>> interval = BootstrapInterval(0.4, 0.8, 20, 20, 0, "percentile")
+        >>> interval.lower <= interval.upper
+        True
+    """
+
     lower: float
     upper: float
     requested_replicates: int
@@ -189,6 +365,32 @@ class BootstrapInterval:
     failed_replicates: int
     method: str
     rng_policy: str = "caller_owned_generator"
+
+    def __post_init__(self) -> None:
+        """Enforce the finite, ordered, counted and labeled contract above."""
+        for name, bound in (("lower", self.lower), ("upper", self.upper)):
+            if not is_real(bound):
+                raise TypeError(f"{name} must be a real number")
+            if not isfinite(bound):
+                raise ValueError(f"{name} must be finite")
+        if self.lower > self.upper:
+            raise ValueError("lower must not exceed upper")
+        for name, total in (
+            ("requested_replicates", self.requested_replicates),
+            ("successful_replicates", self.successful_replicates),
+            ("failed_replicates", self.failed_replicates),
+        ):
+            if not is_integer(total):
+                raise TypeError(f"{name} must be an integer")
+            if total < 0:
+                raise ValueError(f"{name} must be non-negative")
+        if self.successful_replicates + self.failed_replicates != self.requested_replicates:
+            raise ValueError("successful and failed replicates must sum to requested_replicates")
+        for name, label in (("method", self.method), ("rng_policy", self.rng_policy)):
+            if type(label) is not str:
+                raise TypeError(f"{name} must be a built-in string")
+            if not label:
+                raise ValueError(f"{name} must not be empty")
 
 
 #: Families whose observations are lifetimes: strictly positive values.
@@ -216,7 +418,37 @@ def information_criteria(
     """Compute AIC/BIC from an explicit declared free-parameter count.
 
     ``log_likelihood`` is a finite real scalar and the two counts are integers;
-    Python and numpy scalars are accepted alike, ``bool`` never is.
+    Python and numpy scalars are accepted alike, ``bool`` never is. The
+    criteria are
+
+    .. math::
+
+        \\mathrm{AIC} = -2 \\ell + 2k, \\qquad
+        \\mathrm{BIC} = -2 \\ell + k \\ln n
+
+    with ``k = free_parameters`` and ``n = sample_size``. The count is the
+    caller's declaration: this function never infers it from a fit.
+
+    :param log_likelihood: the observed log-likelihood; a finite real float
+        (Python or numpy scalar, not ``bool``).
+    :param sample_size: the number of observations the likelihood covers; a
+        positive integer.
+    :param free_parameters: the declared number of free parameters; a
+        non-negative integer.
+    :returns: an :class:`InformationCriteria` carrying both criteria and the
+        declared count.
+    :raises ValueError: when ``log_likelihood`` is not a finite real,
+        ``sample_size`` is not a positive integer, or ``free_parameters`` is
+        not a non-negative integer.
+
+    Example::
+
+        >>> from veridist.inference import information_criteria
+        >>> criteria = information_criteria(
+        ...     log_likelihood=-10.0, sample_size=100, free_parameters=1
+        ... )
+        >>> criteria.aic
+        22.0
     """
 
     if not is_float(log_likelihood) or not isfinite(log_likelihood):
@@ -247,7 +479,9 @@ def _empirical_statistics(values: tuple[float, ...]) -> Mapping[GofStatistic, fl
         max((index + 1) / size - probability, probability - index / size)
         for index, probability in enumerate(probabilities)
     )
-    clipped = tuple(min(1.0 - 1e-15, max(1e-15, value)) for value in probabilities)
+    clipped = tuple(
+        min(1.0 - _PROBABILITY_MARGIN, max(_PROBABILITY_MARGIN, value)) for value in probabilities
+    )
     ad = (
         -size
         - sum(
@@ -338,6 +572,11 @@ def _observed_fit(family: FamilyId, values: Sequence[float]) -> FitSuccess:
 def _observed_statistics(
     family: FamilyId, ordered: Sequence[float], fitted: FitSuccess
 ) -> Mapping[GofStatistic, float]:
+    """EDF statistics of the ordered observations against the observed fit's CDF.
+
+    :raises GofFitError: (``"NOT_REPRESENTABLE"``) when the fitted CDF is not
+        finite or not evaluatable at every observation.
+    """
     try:
         return _model_statistics(family, ordered, fitted.parameters)
     except (ArithmeticError, ValueError) as error:
@@ -374,7 +613,7 @@ def _summarize(
     """Turn exceedance counts into p-values, a Monte Carlo standard error and an interval."""
 
     if successful == 0:
-        raise RuntimeError("all Monte Carlo refits failed")
+        raise MonteCarloRefitFailure(replicates)
     p_values = {
         statistic: (exceedances[statistic] + 1.0) / (successful + 1.0) for statistic in requested
     }
@@ -482,6 +721,11 @@ def _checked_gof_arguments(
 
 
 def _checked_limit(max_observations: object) -> int:
+    """Coerce the observation limit to a positive built-in integer.
+
+    :raises ValueError: when ``max_observations`` is not an integer or is
+        smaller than one.
+    """
     if not is_integer(max_observations) or cast(int, max_observations) < 1:
         raise ValueError("max_observations must be a positive integer")
     return int(cast(int, max_observations))
@@ -556,11 +800,57 @@ def refit_monte_carlo_gof(
     against the refit model's CDF.  The p-value of a statistic is
     ``(exceedances + 1) / (successful + 1)``.  A replicate whose refit fails is
     counted in ``failed_replicates``; it is neither retried nor hidden, and if
-    every replicate fails a ``RuntimeError`` is raised.
+    every replicate fails a :class:`MonteCarloRefitFailure` is raised.
 
     The cost is ``replicates`` times the cost of one fit to a sample of this size, so a sample of
     more than ``max_observations`` observations (``REFIT_MAX_OBSERVATIONS`` unless raised), and a
     scale source, are refused with :class:`RefitGofRefused`; the run is never made on a subsample.
+
+    :param observations: an iterable of plain, finite, exactly observed real
+        numbers (no censored or typed observation objects); strictly positive
+        for the lifetime families.
+    :param family: a :class:`~veridist.families.registry.FamilyId` or its
+        string value; one of the six registered families.
+    :param statistics: a non-empty ``frozenset`` of :class:`GofStatistic`
+        values; the first in sorted order becomes the primary statistic.
+    :param replicates: a positive integer; the number of Monte Carlo
+        replicates to draw and refit.
+    :param rng: a ``numpy.random.Generator`` owned by the caller; the result
+        is deterministic for a given seed and inputs.
+    :param max_observations: the observation limit in force; a positive
+        integer, defaulting to :data:`REFIT_MAX_OBSERVATIONS`.
+    :returns: a :class:`RefitMonteCarloGof` with the p-values, their Monte
+        Carlo standard error and interval for the primary statistic.
+    :raises TypeError: when ``statistics`` is not a non-empty ``frozenset`` of
+        ``GofStatistic`` values, ``rng`` is not a ``numpy.random.Generator``,
+        ``family`` is neither a ``FamilyId`` nor its string value, or an
+        observation is censored or a typed observation object.
+    :raises ValueError: when ``replicates`` or ``max_observations`` is not a
+        positive integer, the sample is empty or outside the family's support,
+        or ``family`` names no registered family.
+    :raises RefitGofRefused: when ``observations`` is a scale source or holds
+        more than ``max_observations`` observations.
+    :raises GofFitError: when the observed sample's fit fails (non-exponential
+        families).
+    :raises MonteCarloRefitFailure: when every replicate's refit fails.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.inference import GofStatistic, refit_monte_carlo_gof
+        >>> result = refit_monte_carlo_gof(
+        ...     observations=[1.2, 2.3, 0.7, 1.8, 3.1],
+        ...     family="exponential",
+        ...     statistics=frozenset({GofStatistic.KS}),
+        ...     replicates=20,
+        ...     rng=np.random.default_rng(20261208),
+        ... )
+        >>> result.successful_replicates + result.failed_replicates
+        20
+        >>> result.primary_statistic is GofStatistic.KS
+        True
+        >>> result.method
+        'refit_monte_carlo'
     """
 
     family_id, requested, count = _checked_gof_arguments(family, statistics, replicates, rng)
@@ -573,7 +863,174 @@ def refit_monte_carlo_gof(
     )
 
 
+def _linear_quantile(estimates: Sequence[float], probability: float) -> float:
+    """The ``probability`` quantile of the estimates, with linear interpolation.
+
+    The position ``(n - 1) * probability`` in the sorted estimates is bracketed
+    by two values (or by one, at the ends); the result interpolates linearly
+    between them.  This is the ``linear`` method (R type 7, NumPy's default),
+    applied to both endpoints of a percentile bootstrap interval.
+
+    Example::
+
+        >>> from veridist.inference import _linear_quantile
+        >>> _linear_quantile([1.0, 2.0, 3.0, 4.0], 0.5)
+        2.5
+    """
+
+    ordered = sorted(estimates)
+    position = probability * (len(ordered) - 1)
+    lower = floor(position)
+    upper = min(lower + 1, len(ordered) - 1)
+    fraction = position - lower
+    return ordered[lower] + fraction * (ordered[upper] - ordered[lower])
+
+
+def bootstrap_interval(
+    *,
+    observations: Iterable[float],
+    family: FamilyId | str,
+    parameter: str,
+    replicates: int,
+    rng: object,
+    confidence: float = 0.95,
+    max_observations: int = REFIT_MAX_OBSERVATIONS,
+) -> BootstrapInterval:
+    """Percentile bootstrap confidence interval for one parameter of one MLE fit.
+
+    ``family`` is any of the six registered families (a
+    :class:`~veridist.families.registry.FamilyId` or its string value) and
+    ``observations`` follow the admission rules of :func:`refit_monte_carlo_gof`:
+    finite, exactly observed real numbers, strictly positive for the lifetime
+    families (``exponential``, ``gamma``, ``weibull_min``, ``lognormal``), any
+    real number for ``normal`` and ``gumbel_right``, at least the family's
+    minimum count.  Censored observations are not supported and raise
+    ``TypeError``.  A sample of more than ``max_observations`` observations
+    (``REFIT_MAX_OBSERVATIONS`` unless raised), and a scale source, are refused
+    with :class:`RefitGofRefused`; the interval is never made on a subsample.
+
+    The observed sample is fitted with the library's own maximum-likelihood fit;
+    if that fit fails, :class:`GofFitError` names the failure code and no
+    interval is computed.  ``parameter`` must name one of that fit's parameters
+    (the ``rate`` of the exponential, ``shape`` and ``scale`` of the gamma, and
+    so on); an unknown name raises ``ValueError``.  Each of the ``replicates``
+    replicates then draws as many observations as the sample has from the
+    fitted model with ``rng``, refits the family, and records the parameter of
+    the refit.  A replicate whose refit fails is counted in
+    ``failed_replicates``; it is neither retried nor hidden, and if every
+    replicate fails a :class:`MonteCarloRefitFailure` is raised.
+
+    The interval is the percentile method at level ``confidence``: the
+    ``(1 - confidence) / 2`` and ``1 - (1 - confidence) / 2`` quantiles of the
+    successful refit estimates, each taken with linear interpolation between
+    the two sorted estimates that bracket its position ``(n - 1) * q`` (the
+    ``linear`` method, R type 7; see :func:`_linear_quantile`).  The cost is
+    ``replicates`` times the cost of one fit to a sample of this size.
+
+    The caller owns ``rng``: the result is deterministic for a given seed, so
+    two calls with equal seeds, the same sample, family, parameter and
+    ``replicates`` produce the identical :class:`BootstrapInterval`.
+
+    :param observations: an iterable of plain, finite, exactly observed real
+        numbers following :func:`refit_monte_carlo_gof`'s admission rules.
+    :param family: a :class:`~veridist.families.registry.FamilyId` or its
+        string value; one of the six registered families.
+    :param parameter: the name of one of that fit's parameters (for example
+        ``"rate"`` for the exponential); a built-in string.
+    :param replicates: a positive integer; the number of bootstrap replicates.
+    :param rng: a ``numpy.random.Generator`` owned by the caller.
+    :param confidence: a real probability strictly between zero and one; the
+        percentile level, defaulting to ``0.95``.
+    :param max_observations: the observation limit in force; a positive
+        integer, defaulting to :data:`REFIT_MAX_OBSERVATIONS`.
+    :returns: a :class:`BootstrapInterval` with the percentile endpoints and
+        the replicate accounting.
+    :raises TypeError: when ``rng`` is not a ``numpy.random.Generator``,
+        ``parameter`` is not a built-in string, or an observation is censored
+        or typed.
+    :raises ValueError: when ``replicates`` or ``max_observations`` is not a
+        positive integer, ``confidence`` is not an interior probability,
+        ``parameter`` does not name a parameter of the fit, or the observed
+        sample's fit fails.
+    :raises RefitGofRefused: when ``observations`` is a scale source or holds
+        more than ``max_observations`` observations.
+    :raises GofFitError: when the observed sample's fit fails.
+    :raises MonteCarloRefitFailure: when every replicate's refit fails.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.inference import bootstrap_interval
+        >>> interval = bootstrap_interval(
+        ...     observations=[1.0, 2.0, 1.5, 3.0, 2.5],
+        ...     family="exponential",
+        ...     parameter="rate",
+        ...     replicates=20,
+        ...     rng=np.random.default_rng(7),
+        ... )
+        >>> interval.lower <= interval.upper
+        True
+        >>> interval.requested_replicates
+        20
+        >>> interval.method
+        'percentile'
+    """
+
+    np = import_module("numpy")
+
+    family_id = FAMILY_REGISTRY.lookup(family).id
+    if not is_integer(replicates) or replicates < 1:
+        raise ValueError("replicates must be a positive integer")
+    if not isinstance(rng, np.random.Generator):
+        raise TypeError("rng must be a numpy.random.Generator")
+    if not is_float(confidence) or not 0.0 < confidence < 1.0:
+        raise ValueError("confidence must be a real probability strictly between zero and one")
+    count = int(replicates)
+    level = float(confidence)
+    values = _plain_values(observations, _checked_limit(max_observations))
+    floats = _model_values(family_id, values)
+    fitted = _observed_fit(family_id, floats)
+    if type(parameter) is not str:
+        raise TypeError("parameter must be a built-in string")
+    if parameter not in fitted.parameters:
+        raise ValueError(
+            f"parameter must name a parameter of the {family_id.value} fit: "
+            + ", ".join(fitted.parameters)
+        )
+    size = len(floats)
+    parameters = dict(fitted.parameters)
+    estimates: list[float] = []
+    failed = 0
+    for _ in range(count):
+        try:
+            drawn = sorted(float(value) for value in sample(family_id, size, rng=rng, **parameters))
+            refit, _ = _converged_fit(family_id, drawn)
+        except (ArithmeticError, ValueError):
+            refit = None
+        if refit is None:
+            failed += 1
+            continue
+        estimates.append(float(refit.parameters[parameter]))
+    successful = len(estimates)
+    if not estimates:
+        raise MonteCarloRefitFailure(count)
+    tail = (1.0 - level) / 2.0
+    return BootstrapInterval(
+        _linear_quantile(estimates, tail),
+        _linear_quantile(estimates, 1.0 - tail),
+        count,
+        successful,
+        failed,
+        "percentile",
+    )
+
+
 def _checked_threshold(adequacy_threshold: object) -> float:
+    """Coerce the adequacy threshold to a real probability in ``[0, 1]``.
+
+    :raises ValueError: when ``adequacy_threshold`` is not a real float in
+        that closed interval.
+    """
     if not is_float(adequacy_threshold) or not 0.0 <= cast(float, adequacy_threshold) <= 1.0:
         raise ValueError("adequacy_threshold must be a real probability")
     return float(cast(float, adequacy_threshold))
@@ -592,6 +1049,41 @@ def compare_models(
     every other candidate's; AIC values fit on different samples, subsets,
     or censoring are not comparable and this function has no way to detect
     that they were not.
+
+    :param candidates: an iterable of mappings, each with a string ``family``,
+        a finite real float ``aic`` and a finite real float ``p_value``;
+        candidates failing the gate are ignored, not rejected noisily.
+    :param adequacy_threshold: a real probability in ``[0, 1]``; a candidate
+        is adequate when ``p_value >= adequacy_threshold``.
+    :returns: a :class:`ModelSelection` -- ``SELECTED`` with the lowest-AIC
+        adequate family, or ``NONE_ADEQUATE`` with ``None`` when no candidate
+        passed the gate.
+    :raises TypeError: when ``candidates`` holds a non-mapping, or a candidate
+        ``family`` is not a built-in string or ``aic``/``p_value`` are not
+        real floats.
+    :raises ValueError: when ``adequacy_threshold`` is not a real probability
+        in ``[0, 1]``, or a candidate's evidence is not finite.
+
+    Example::
+
+        >>> from veridist.inference import compare_models
+        >>> selection = compare_models(
+        ...     candidates=[
+        ...         {"family": "exponential", "aic": 12.0, "p_value": 0.4},
+        ...         {"family": "weibull_min", "aic": 10.0, "p_value": 0.01},
+        ...     ],
+        ...     adequacy_threshold=0.05,
+        ... )
+        >>> selection.code.value
+        'SELECTED'
+        >>> selection.selected_family
+        'exponential'
+        >>> none = compare_models(
+        ...     candidates=[{"family": "exponential", "aic": 12.0, "p_value": 0.01}],
+        ...     adequacy_threshold=0.05,
+        ... )
+        >>> none.code.value
+        'NONE_ADEQUATE'
     """
 
     threshold = _checked_threshold(adequacy_threshold)
@@ -625,6 +1117,15 @@ def _admits(family: FamilyId, values: Sequence[float]) -> bool:
 def _assessed_families(
     families: Iterable[FamilyId | str] | None, values: Sequence[float]
 ) -> tuple[FamilyId, ...]:
+    """Resolve the families to assess, in assessment order.
+
+    ``None`` selects every registered family whose support contains the
+    sample; an explicit iterable is looked up in registry order given.
+
+    :raises TypeError: when ``families`` is a single string instead of an
+        iterable, or names no registered family.
+    :raises ValueError: when ``families`` is empty or repeats a family.
+    """
     if families is None:
         return tuple(spec.id for spec in FAMILY_REGISTRY.list() if _admits(spec.id, values))
     if isinstance(families, str):
@@ -638,6 +1139,7 @@ def _assessed_families(
 
 
 def _failed_candidate(family: FamilyId, code: str) -> FamilyCandidate:
+    """Build the all-``None`` candidate row for a family that could not be assessed."""
     return FamilyCandidate(family, code, None, None, None, None, None, None, False)
 
 
@@ -677,6 +1179,53 @@ def assess_families(
     the sum of one Monte Carlo run per eligible family; a sample of more than
     ``max_observations`` observations, and a scale source, are refused with
     :class:`RefitGofRefused` before any family is fitted.
+
+    :param observations: an iterable of plain, finite, exactly observed real
+        numbers (see :func:`refit_monte_carlo_gof`); must not be empty.
+    :param families: an iterable of :class:`~veridist.families.registry.FamilyId`
+        values or their strings, in assessment order; ``None`` (the default)
+        assesses every registered family whose support contains the sample,
+        in registry order. A single string is refused, not treated as one
+        family.
+    :param statistic: the :class:`GofStatistic` whose p-value decides
+        adequacy; defaults to :attr:`GofStatistic.AD`.
+    :param replicates: a positive integer; the Monte Carlo replicate count
+        per eligible family.
+    :param rng: a ``numpy.random.Generator`` owned by the caller; one
+        generator drives the whole assessment, so the result is reproducible
+        for a given seed, sample, family order and replicate count.
+    :param adequacy_threshold: a real probability in ``[0, 1]``; defaults to
+        ``0.05``.
+    :param max_observations: the observation limit in force; a positive
+        integer, defaulting to :data:`REFIT_MAX_OBSERVATIONS`.
+    :returns: a :class:`FamilyAssessment` with one candidate row per assessed
+        family and the adequacy-gated selection.
+    :raises TypeError: when ``statistic`` is not a ``GofStatistic``, ``rng``
+        is not a ``numpy.random.Generator``, ``families`` is a single string,
+        or an observation is censored or typed.
+    :raises ValueError: when ``replicates`` or ``max_observations`` is not a
+        positive integer, ``adequacy_threshold`` is not a real probability,
+        ``observations`` is empty or not finite, ``families`` is empty or
+        repeats a family, or a family is unknown.
+    :raises RefitGofRefused: when ``observations`` is a scale source or holds
+        more than ``max_observations`` observations.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.inference import GofStatistic, assess_families
+        >>> assessment = assess_families(
+        ...     observations=[1.0, 2.0, 1.5, 3.0, 2.5],
+        ...     families=("exponential", "gamma"),
+        ...     replicates=10,
+        ...     rng=np.random.default_rng(11),
+        ... )
+        >>> [row.family.value for row in assessment.candidates]
+        ['exponential', 'gamma']
+        >>> assessment.sample_size
+        5
+        >>> assessment.statistic is GofStatistic.AD
+        True
     """
 
     np = import_module("numpy")
@@ -751,7 +1300,30 @@ def assess_families(
 def summarize_calibration(
     *, rejections: int, replicates: int, nominal_alpha: float
 ) -> CalibrationSummary:
-    """Report a binomial calibration rate and its declared binomial uncertainty."""
+    """Report a binomial calibration rate and its declared binomial uncertainty.
+
+    :param rejections: how many of the replicates rejected; a non-negative
+        built-in integer, at most ``replicates``.
+    :param replicates: how many replicates the grid holds; a positive
+        built-in integer.
+    :param nominal_alpha: the nominal rejection probability the grid was
+        calibrated against; a real interior probability in ``(0, 1)``.
+    :returns: a :class:`CalibrationSummary` with the observed rejection rate
+        and the declared binomial standard error; ``scope`` stays
+        ``"declared_grid_only"``.
+    :raises ValueError: when ``rejections`` is negative, ``replicates`` is not
+        positive, ``rejections`` exceeds ``replicates``, or ``nominal_alpha``
+        is not a real interior probability.
+
+    Example::
+
+        >>> from veridist.inference import summarize_calibration
+        >>> summary = summarize_calibration(rejections=5, replicates=100, nominal_alpha=0.05)
+        >>> summary.rejection_rate
+        0.05
+        >>> summary.scope
+        'declared_grid_only'
+    """
 
     if not is_integer(rejections) or rejections < 0:
         raise ValueError("rejections must be a non-negative integer")
@@ -777,12 +1349,14 @@ __all__ = [
     "GofStatistic",
     "InformationCriteria",
     "ModelSelection",
+    "MonteCarloRefitFailure",
     "REFIT_MAX_OBSERVATIONS",
     "RefitGofRefused",
     "RefitMonteCarloGof",
     "RefitRefusedReason",
     "SelectionCode",
     "assess_families",
+    "bootstrap_interval",
     "compare_models",
     "information_criteria",
     "refit_monte_carlo_gof",

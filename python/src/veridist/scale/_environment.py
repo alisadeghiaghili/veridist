@@ -36,6 +36,18 @@ def reference_sample() -> Any:
     Value ``i`` is ``(1 + r_i / 2**32) * 2**e_i`` with ``r_i = (i * 2654435761) mod 2**32``
     and ``e_i = (i mod 61) - 30``. Both factors are computed in exact integer and
     power-of-two arithmetic, so the sample is the same on every platform.
+
+    :returns: a one-dimensional float64 array of ``REFERENCE_SAMPLE_SIZE`` (1024)
+        strictly positive finite values.
+
+    Example::
+
+        >>> from veridist.scale._environment import reference_sample
+        >>> sample = reference_sample()
+        >>> sample.shape[0]
+        1024
+        >>> bool((sample > 0.0).all())
+        True
     """
 
     np = numpy_module()
@@ -48,12 +60,28 @@ def reference_sample() -> Any:
 
 
 def numpy_version() -> str:
-    """The version string of the numpy that evaluates the kernels."""
+    """The version string of the numpy that evaluates the kernels.
+
+    :returns: ``numpy.__version__`` as a string; the kernels run on that numpy, so
+        a state built under one version is not claimed to transfer to another.
+
+    Example::
+
+        >>> import numpy
+        >>> from veridist.scale._environment import numpy_version
+        >>> numpy_version() == numpy.__version__
+        True
+    """
 
     return str(numpy_module().__version__)
 
 
 def _framed(chunk: bytes) -> bytes:
+    """``chunk`` prefixed with its length as eight big-endian bytes.
+
+    Every part of the digest carries its length, so two different parts can never
+    be read as one.
+    """
     return len(chunk).to_bytes(_LENGTH_BYTES, "big") + chunk
 
 
@@ -64,9 +92,29 @@ def numeric_environment_digest(sample: Any = None) -> str:
     :func:`reference_sample`. The digest covers the numpy version, the sample, the
     results of ``numpy.log`` over it and the results of ``numpy.exp`` over those
     logarithms, each length-prefixed in binary64 little-endian bytes, so a change of
-    any of them changes the digest. ``TypeError`` for a sample that is not a float64
-    ``numpy.ndarray``; ``ValueError`` for one that is not one-dimensional, non-empty, finite
-    and positive.
+    any of them changes the digest. Two environments agree on the digest exactly
+    when they agree on every one of those results.
+
+    :param sample: the reference sample; ``None`` for :func:`reference_sample`.
+    :returns: 64 lowercase hex digits.
+    :raises TypeError: for a sample that is not a float64 ``numpy.ndarray``.
+    :raises ValueError: for one that is not one-dimensional, non-empty, finite
+        and positive.
+
+    Example::
+
+        >>> from veridist.scale._environment import numeric_environment_digest, reference_sample
+        >>> digest = numeric_environment_digest()
+        >>> len(digest)
+        64
+        >>> digest == numeric_environment_digest()  # the same environment, twice
+        True
+        >>> numeric_environment_digest(reference_sample()) == digest
+        True
+        >>> numeric_environment_digest("not an array")
+        Traceback (most recent call last):
+            ...
+        TypeError: sample must be a float64 numpy.ndarray
     """
 
     np = numpy_module()

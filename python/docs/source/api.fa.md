@@ -273,6 +273,43 @@ SELECTED lognormal
 
 <p dir="rtl" align="right">گذشتن از بررسی کفایت یعنی خانواده در آن آستانه رد نشده است. این نشان نمی‌دهد که خانواده مدل درست است، و نمونهٔ کوچک ممکن است نتواند یک مدل ضعیف را رد کند. اینجا فقط خانوادهٔ لگ‌نرمال می‌گذرد و <bdi dir="ltr">AIC</bdi> آن حدود ۱۰ واحد کمتر از خانوادهٔ بعدی است، پس به‌روشنی انتخاب می‌شود؛ چهار خانوادهٔ دیگر رد می‌شوند. شواهد کالیبراسیون فقط یک شبیه‌سازی با بذر ثابت روی شبکه‌ای اعلام‌شده است؛ برای دامنهٔ دقیق <a href="../../KNOWN_LIMITS.fa.md">محدودیت‌های شناخته‌شده</a> را ببینید.</p>
 
+<h2 dir="rtl" align="right">یک بازهٔ اطمینان بوت‌استرپ برای یک پارامتر بسازید</h2>
+
+<p dir="rtl" align="right"><code dir="ltr">bootstrap_interval</code> در <code dir="ltr">veridist.inference</code> یک بازهٔ اطمینان بوت‌استرپ صدکی برای یک پارامتر از برازشِ یک خانواده با بیشینه‌سازی درست‌نمایی محاسبه می‌کند. مشاهدات از قواعد پذیرش <code dir="ltr">refit_monte_carlo_gof</code> پیروی می‌کنند: عددهای حقیقیِ ساده، متناهی و دقیقاً مشاهده‌شده، برای خانواده‌های طول عمر کاملاً مثبت، برای <code dir="ltr">normal</code> و <code dir="ltr">gumbel_right</code> هر عدد حقیقی، و دست‌کم کمینهٔ شمار آن خانواده؛ مشاهدات سانسورشده <code dir="ltr">TypeError</code> ایجاد می‌کنند. <code dir="ltr">parameter</code> باید نام یکی از پارامترهای همان برازش باشد (برای نمونه <code dir="ltr">rate</code> در نمایی، یا <code dir="ltr">shape</code> و <code dir="ltr">scale</code> در گاما، و به همین ترتیب)؛ نام ناشناس <code dir="ltr">ValueError</code> ایجاد می‌کند. <code dir="ltr">confidence</code> سطح بازه را تعیین می‌کند و پیش‌فرض آن ۰٫۹۵ است.</p>
+
+<p dir="rtl" align="right">نمونهٔ مشاهده‌شده ابتدا برازش می‌شود؛ اگر آن برازش شکست بخورد، <code dir="ltr">GofFitError</code> کد شکست را نام می‌برد و هیچ بازه‌ای محاسبه نمی‌شود. سپس هر یک از <code dir="ltr">replicates</code> تکرار به اندازهٔ نمونه مشاهده از مدل برازش‌شده با مولد numpy شما می‌کشد، خانواده را دوباره برازش می‌دهد و پارامترِ برازش مجدد را ثبت می‌کند. تکراری که برازش مجددش شکست بخورد در <code dir="ltr">failed_replicates</code> شمرده می‌شود؛ نه دوباره تلاش می‌شود و نه پنهان می‌ماند. اگر همهٔ تکرارها شکست بخورند، به‌جای بازه <code dir="ltr">MonteCarloRefitFailure</code> ایجاد می‌شود؛ کد آن <code dir="ltr">MONTE_CARLO_REFITS_FAILED</code> است و همچنان یک <code dir="ltr">RuntimeError</code> باقی می‌ماند. نمونه‌ای بزرگ‌تر از <code dir="ltr">max_observations</code> مشاهده، و یک منبع داده از <code dir="ltr">veridist.scale</code>، پیش از آنکه چیزی برازش شود، با <code dir="ltr">RefitGofRefused</code> رد می‌شوند؛ بازه هرگز روی زیرنمونه ساخته نمی‌شود. هزینه برابر است با شمار تکرارها ضرب در هزینهٔ یک برازش روی نمونه‌ای به این اندازه. شما مالک مولد هستید: نتیجه برای یک بذر مشخص قطعی است، پس بذر یکسان، نمونه، خانواده، پارامتر و <code dir="ltr">replicates</code> همان <code dir="ltr">BootstrapInterval</code> را تولید می‌کنند.</p>
+
+<p dir="rtl" align="right">بازه، روش صدکی در سطحِ درخواست‌شده است: چندک‌های <code dir="ltr">(1 - confidence) / 2</code> و <code dir="ltr">1 - (1 - confidence) / 2</code> از برآورد‌هایِ برازش‌های مجددِ موفق، که هر یک با درون‌یابی خطی میان دو برآوردِ مرتب‌شده‌ای که جایگاهش را در بر می‌گیرند گرفته می‌شوند. این همان روش <code dir="ltr">linear</code> است (نوع ۷ در R)؛ همان قراردادِ پیش‌فرضِ numpy. <code dir="ltr">BootstrapInterval</code> بازگردانده‌شده دو کران <code dir="ltr">lower</code> و <code dir="ltr">upper</code>، شمارش‌های <code dir="ltr">requested_replicates</code>، <code dir="ltr">successful_replicates</code> و <code dir="ltr">failed_replicates</code> (شمارِ دوم و سوم با هم برابر شمارِ اول است)، <code dir="ltr">method</code> (<code dir="ltr">percentile</code>) و <code dir="ltr">rng_policy</code> (<code dir="ltr">caller_owned_generator</code>) را حمل می‌کند.</p>
+
+```python
+import numpy as np
+
+from veridist.inference import BootstrapInterval, bootstrap_interval
+
+rng = np.random.default_rng(2024)
+observations = rng.exponential(2.0, 40)
+
+interval = bootstrap_interval(
+    observations=observations,
+    family="exponential",
+    parameter="rate",
+    replicates=199,
+    rng=rng,
+)
+assert isinstance(interval, BootstrapInterval)
+print(f"{interval.lower:.4f} {interval.upper:.4f}")
+print(interval.requested_replicates, interval.successful_replicates, interval.failed_replicates)
+print(interval.method, interval.rng_policy)
+```
+
+```text
+0.3980 0.7235
+199 199 0
+percentile caller_owned_generator
+```
+
+<p dir="rtl" align="right">این مثال ۴۰ مشاهده از یک توزیع نمایی با مقیاس ۲٫۰ می‌کشد، پس نرخِ درست ۰٫۵ است، و همان نرخ را با ۱۹۹ تکرار بوت‌استرپ می‌کند. دو کرانِ چاپ‌شده، صدک‌های ۲٫۵ و ۹۷٫۵ از ۱۹۹ برآوردِ نرخِ برازش مجددند. بازه در این بذر اتفاقاً نرخ درست را در بر دارد، اما این تضمین نیست: بازه فقط عدم‌قطعیتِ همین ۴۰ مشاهده را خلاصه می‌کند و با بذرِ دیگر بازهٔ دیگری می‌دهد.</p>
+
 <h2 dir="rtl" align="right">ذخیرهٔ پیشرفت و ادامهٔ محاسبه</h2>
 
 <p dir="rtl" align="right">برای داده‌ای که برنامهٔ شما از قبل به بخش‌های کوچک JSON تقسیم کرده است، تابع <code dir="ltr">fit_exponential_checkpointed_chunks</code> را از پکیج <code dir="ltr">veridist</code> وارد کنید. این تابع هر بخش را جداگانه پردازش می‌کند و آمار کافی<sup id="fnref-sufficient-statistics"><a href="#fn-sufficient-statistics">۱۹</a></sup> لازم برای ادامهٔ محاسبه را ذخیره می‌کند؛ نسخه‌ای از سطرهای اصلی داده را در فایل وضعیت نگه نمی‌دارد.</p>
