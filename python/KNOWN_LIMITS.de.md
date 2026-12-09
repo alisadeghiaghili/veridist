@@ -1,6 +1,6 @@
-# Bekannte Grenzen von Veridist 2.2
+# Bekannte Grenzen von Veridist 2.3
 
-Dieses Dokument definiert die Release-Grenze 2.2 für Paketversion `2.2.1`.
+Dieses Dokument definiert die Release-Grenze 2.3 für Paketversion `2.3.0`.
 
 ## Was diese Grenzen in häufigen Anwendungen bedeuten
 
@@ -97,13 +97,18 @@ Dieses Dokument definiert die Release-Grenze 2.2 für Paketversion `2.2.1`.
   beobachteten Werte (der Exponential-Fit nur seine suffizienten Statistiken),
   damit Intervalle bei Bedarf berechnet werden können.
 - `LL-CENSORED`: `reduce_lifetime_log_likelihood_chunks` und
-  `reduce_value_log_likelihood_chunks` unterstützen nur unabhängige
-  Rechtszensierung. Die Log-Survival-Terme zensierter Beobachtungen sind in
-  ihren Tail-Entwicklungen auf etwa `1e-12` relativ genau und werden von der
-  Log-Dichte-Orakelhülle nicht abgedeckt. Ein Term, den binary64 nicht
-  darstellen kann, oder ein so großer Gamma-Formparameter (etwa `1e5` und mehr),
-  dass die Entwicklung der unvollständigen Gammafunktion nicht konvergiert, ist
-  ein typisierter Fehlschlag und kein geratener Wert.
+  `reduce_value_log_likelihood_chunks` unterstützen unabhängige
+  Rechtszensierung und seit 2.3.0 auch Linkszensierungen, Intervallzensierungen
+  und Trunkierungsfenster; wenn solche Terme vorkommen, dokumentiert das
+  Ergebnis die `coarsening_assumption` (unabhängige Zensierung und
+  Trunkierung), während das Anpassen für diese Beobachtungsarten weiterhin
+  nicht verfügbar ist (`DATA_KIND_FIT_UNAVAILABLE`). Die Log-Survival- und
+  Log-CDF-Terme zensierter Beobachtungen sind in ihren Tail-Entwicklungen auf
+  etwa `1e-12` relativ genau und werden von der Log-Dichte-Orakelhülle nicht
+  abgedeckt. Ein Term, den binary64 nicht darstellen kann, oder ein so großer
+  Gamma-Formparameter (etwa `1e5` und mehr), dass die Entwicklung der
+  unvollständigen Gammafunktion nicht konvergiert, ist ein typisierter
+  Fehlschlag und kein geratener Wert.
 - `DEPRECATED-FORMS`: Die Zuordnungsform von `cdf`, `sf` und `ppf`, die Form
   `sample(family, size, parameters, rng)` und reine `bytes`-Chunks für
   `fit_exponential_checkpointed_chunks` funktionieren weiterhin, lösen
