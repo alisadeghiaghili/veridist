@@ -472,5 +472,107 @@ class CoverageGateTests(unittest.TestCase):
         self.assertIn("exception", result.stderr)
 
 
+class WriteDenominatorsTests(unittest.TestCase):
+    """--write-denominators repairs stale entries in place; it never loosens the gate."""
+
+    def _files(self) -> list[str]:
+        return [
+            "src/veridist/domain/model.py",
+            "src/veridist/statistics/fit.py",
+            "src/veridist/families/normal.py",
+            "src/veridist/engine/run.py",
+            "src/veridist/result.py",
+        ]
+
+    def _run_write(
+        self,
+        manifest: dict[str, object],
+        coverage: dict[str, object],
+        source_files: list[str],
+    ) -> tuple[subprocess.CompletedProcess[str], str]:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            for relative_path in source_files:
+                target = root / relative_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("# fixture\n", encoding="utf-8")
+            manifest_path = root / "manifest.json"
+            coverage_path = root / "coverage.json"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            coverage_path.write_text(json.dumps(coverage), encoding="utf-8")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(CHECKER),
+                    "--project-root",
+                    str(root),
+                    "--manifest",
+                    str(manifest_path),
+                    "--coverage-json",
+                    str(coverage_path),
+                    "--write-denominators",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            return result, manifest_path.read_text(encoding="utf-8")
+
+    def test_write_denominators_updates_stale_entries_and_passes_the_gate(self) -> None:
+        files = self._files()
+        manifest = _manifest(files)
+        denominators = manifest["expected_denominators"]
+        assert isinstance(denominators, dict)
+        for path in files:
+            denominators[path] = {"statements": 99, "branches": 19}
+        result, manifest_text = self._run_write(manifest, _coverage(files), files)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PASS", result.stdout)
+        self.assertIn("updated denominator", result.stdout)
+        self.assertIn("statements 99 -> 100", result.stdout)
+        updated = json.loads(manifest_text)
+        for path in files:
+            self.assertEqual(
+                updated["expected_denominators"][path], {"statements": 100, "branches": 20}
+            )
+
+    def test_write_denominators_still_rejects_a_failing_floor(self) -> None:
+        files = self._files()
+        manifest = _manifest(files)
+        denominators = manifest["expected_denominators"]
+        assert isinstance(denominators, dict)
+        for path in files:
+            denominators[path] = {"statements": 99, "branches": 19}
+        coverage = _coverage(files)
+        for path in files:
+            coverage["files"][path]["summary"] = _summary(covered_lines=94, covered_branches=18)
+        result, manifest_text = self._run_write(manifest, coverage, files)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("global line", result.stderr)
+        updated = json.loads(manifest_text)
+        self.assertEqual(
+            updated["expected_denominators"][files[0]], {"statements": 100, "branches": 20}
+        )
+
+    def test_write_denominators_refuses_when_a_coverage_metric_is_missing(self) -> None:
+        files = self._files()
+        manifest = _manifest(files)
+        coverage = _coverage(files)
+        del coverage["files"][files[0]]["summary"]["num_branches"]
+        result, manifest_text = self._run_write(manifest, coverage, files)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot update denominators", result.stderr)
+        self.assertEqual(json.loads(manifest_text), manifest)
+
+    def test_write_denominators_reports_an_already_current_manifest(self) -> None:
+        files = self._files()
+        manifest = _manifest(files)
+        result, manifest_text = self._run_write(manifest, _coverage(files), files)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("denominators already current", result.stdout)
+        self.assertNotIn("updated denominator", result.stdout)
+        self.assertEqual(json.loads(manifest_text), manifest)
+
+
 if __name__ == "__main__":
     unittest.main()
