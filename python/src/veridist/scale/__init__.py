@@ -3,12 +3,13 @@
 ``veridist.scale`` fits the six registered families to exact observations that are read
 from a source in bounded batches, so the memory a fit needs does not grow with the number
 of rows; a source that carries a status column additionally lets the exponential family
-fit independent right-censored observations. The fit, its uncertainty and its goodness-of-fit report are computed from
-exact, mergeable statistics: the estimate does not depend on the batch size, the partition
-layout, the order of the rows, the executor, the number of workers, a spool or the point at
-which a run was interrupted and resumed. Within one numeric environment the result is
-bit-identical for every such choice; across environments it agrees within a tolerance (see
-the large-data guide of the documentation for the two reproducibility tiers).
+fit independent right-censored observations. The fit, its uncertainty and its
+goodness-of-fit report are computed from exact, mergeable statistics: the estimate does
+not depend on the batch size, the partition layout, the order of the rows, the executor,
+the number of workers, a spool or the point at which a run was interrupted and resumed.
+Within one numeric environment the result is bit-identical for every such choice; across
+environments it agrees within a tolerance (see the large-data guide of the documentation
+for the two reproducibility tiers).
 
 Entry points. :func:`fit` fits a family to a source; :func:`profile_intervals` adds
 profile-likelihood intervals to a Weibull-minimum or right-Gumbel fit; :func:`large_n_gof`

@@ -33,7 +33,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fractions import Fraction
 from math import inf
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Self
 
 from veridist.scale._accumulator import MAX_ELEMENT_UNITS, units_to_fraction
 from veridist.scale._errors import ScaleStateError, ScaleStateErrorCode
