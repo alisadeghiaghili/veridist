@@ -1,6 +1,6 @@
-# Known limits for Veridist 2.2
+# Known limits for Veridist 2.3
 
-This document defines the 2.2 release boundary for package version `2.2.1`.
+This document defines the 2.3 release boundary for package version `2.3.0`.
 
 ## What these limits mean in common applications
 
@@ -85,12 +85,16 @@ This document defines the 2.2 release boundary for package version `2.2.1`.
   exponential fit only its sufficient statistics) so that intervals can be
   computed on demand.
 - `LL-CENSORED`: `reduce_lifetime_log_likelihood_chunks` and
-  `reduce_value_log_likelihood_chunks` support independent right censoring
-  only. The log-survival terms of censored observations are accurate to about
-  `1e-12` relative in their tail expansions and are not covered by the
-  log-density oracle envelope. A term that binary64 cannot represent, or a
-  gamma shape so large (roughly `1e5` and up) that the incomplete-gamma
-  expansion does not converge, is a typed failure rather than a guessed value.
+  `reduce_value_log_likelihood_chunks` support independent right censoring and,
+  since 2.3.0, left- and interval-censored observations and truncation windows;
+  when such terms are present the result records the `coarsening_assumption`
+  (independent censoring and truncation), while fitting for those observation
+  kinds stays unavailable (`DATA_KIND_FIT_UNAVAILABLE`). The log-survival and
+  log-cdf terms of censored observations are accurate to about `1e-12` relative
+  in their tail expansions and are not covered by the log-density oracle
+  envelope. A term that binary64 cannot represent, or a gamma shape so large
+  (roughly `1e5` and up) that the incomplete-gamma expansion does not converge,
+  is a typed failure rather than a guessed value.
 - `DEPRECATED-FORMS`: the mapping form of `cdf`, `sf`, and `ppf`, the
   `sample(family, size, parameters, rng)` form, and bare `bytes` chunks for
   `fit_exponential_checkpointed_chunks` still work, emit
