@@ -31,6 +31,8 @@ class CiScopeClassifierTests(unittest.TestCase):
             "python/tests/quality/test_ci_scope.py",
             "python/quality/adr-index.json",
             "python/quality/migration/legacy-salvage-ledger.json",
+            "engineering-docs/README.md",
+            "engineering-docs/adr/ADR-0001-greenfield-python-first-and-legacy-policy.md",
             "docs/capability-guide.md",
             "docs/capability-guide.fa.md",
             "docs/capability-guide.de.md",

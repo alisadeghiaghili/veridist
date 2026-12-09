@@ -6,7 +6,7 @@ import argparse
 import sys
 from collections.abc import Iterable
 
-_VERIDIST_PREFIXES = ("python/",)
+_VERIDIST_PREFIXES = ("python/", "engineering-docs/")
 _VERIDIST_PATHS = frozenset(
     {
         "README.md",

@@ -53,6 +53,16 @@ Veridist release record.
   `(1 - confidence)/2` and `1 - (1 - confidence)/2` quantiles of the successful
   refit estimates with linear interpolation (R type 7). `BootstrapInterval` is
   now produced by this function and revalidates its own fields on construction.
+- The design and decision records are published again, under the repository's
+  `engineering-docs/` directory: ADR-0001 to ADR-0023 with their status
+  index, the conventions document, the 2026-08-20 decision register, the
+  competitive-coverage strategy and evidence policy, the historical
+  SCALE-CSV-EXP-01 snapshot, the legacy-salvage ledger contract, and the v1
+  planning and readiness documents. Version 2.0.0 removed them from the
+  repository; the restored records are unchanged except for path references
+  updated to the new layout and orientation notes on the two records whose
+  referenced data or artifacts moved or were superseded later. User-facing
+  documentation is unchanged.
 
 ### Changed
 

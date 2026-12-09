@@ -22,10 +22,20 @@ python/
   KNOWN_LIMITS*.md       # the current release boundary, in en/fa/de
   README*.md             # the package README, in en/fa/de
 docs/                   # capability guides (en/fa/de) and the citation guide
+engineering-docs/       # design and decision records: ADRs, conventions, strategies
 legacy/                 # frozen distfit-pro 1.0.0 archive: code, tests, examples, docs
 ```
 
 The package changelog is [`python/CHANGELOG.md`](python/CHANGELOG.md).
+
+Design and decision records — the ADRs, the conventions document, the
+competitive-coverage strategy and evidence policy, and the v1 planning and
+readiness documents — live under [`engineering-docs/`](engineering-docs/).
+They are engineering documentation, not part of the package or the
+user-facing documentation, and they are English-only: the en/fa/de parity
+requirement below covers user documentation, not these records.
+`python/quality/adr-index.json` remains the machine-readable ADR id/title
+index that `tools/check_coverage.py` validates coverage exceptions against.
 
 Everything under `python/` targets Python 3.11+.
 
