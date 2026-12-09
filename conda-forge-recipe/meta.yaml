@@ -7,7 +7,7 @@ package:
 
 source:
   url: https://github.com/alisadeghiaghili/veridist/releases/download/v{{ version }}/veridist-{{ version }}.tar.gz
-  sha256: 92fe47ef2f0791f06a9fd2c03d0830008943c009899415dc8edad1d82aef3f2c
+  sha256: c16be3c91c2071b847d2954d1b33c947c9311900b8d8e31a499d03828956b6ee
 
 build:
   noarch: python
