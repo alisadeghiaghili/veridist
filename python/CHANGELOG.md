@@ -129,6 +129,14 @@ Veridist release record.
   reported missing (`CHECKPOINT_NOT_FOUND`; `STORE_STORAGE_FAILED` for the
   partition store) and the read no longer leaves an empty database file
   behind. Write and create paths are unchanged.
+- The SQLite checkpoint store's exclusive create classifies a collision with an
+  existing directory as `CHECKPOINT_STORAGE_FAILED` on every platform. Some
+  kernels and file systems surface the `O_CREAT | O_EXCL` claim over an existing
+  directory as `EEXIST` instead of a directory-specific errno — the Azure kernel
+  of current ubuntu runners does — and the claim previously mapped every
+  `EEXIST` to `CHECKPOINT_ALREADY_EXISTS`. `CHECKPOINT_ALREADY_EXISTS` now
+  describes only a store or row that already exists at the path; a directory in
+  the way is the storage failure the contract always specified.
 
 ## [2.2.1] - 2026-10-25
 
