@@ -549,7 +549,8 @@ class CsvLifetimeAdapter:
         caller, so a delivery-layer validator can compare the two and detect a
         chunk silently dropped between parsing and delivery, instead of only
         ever re-deriving its expectation from the same chunks it already
-        accepted.
+        accepted. A tolerated trailing blank record is not a record: the count
+        stops at the first of them, so the accepted data prefix matches it.
         """
 
         return self._terminal_record_count
@@ -839,7 +840,13 @@ class CsvLifetimeAdapter:
             record_offset += 1
         # Recorded once the source reader itself has reached EOF, independent
         # of whatever a caller does with the chunks yielded below -- so a
-        # chunk silently lost downstream can be detected by comparison.
+        # chunk silently lost downstream can be detected by comparison. A
+        # trailing blank record is tolerated and silently dropped, so the count
+        # stops at the first of them: the accepted data prefix then covers the
+        # terminal extent exactly, and a trailing blank is never a missing
+        # chunk (issue #131).
+        if pending_blank_offset is not None:
+            record_offset = pending_blank_offset
         object.__setattr__(self, "_terminal_record_count", record_offset)
         if failure is not None:
             return failure
