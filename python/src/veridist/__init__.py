@@ -27,12 +27,12 @@ Example::
 
     >>> import veridist
     >>> veridist.__version__
-    '2.3.0'
+    '2.4.0'
     >>> veridist.fit_exponential_csv.__name__
     'fit_exponential_csv'
 """
 
-__version__ = "2.3.0"
+__version__ = "2.4.0"
 
 from veridist.adapters.csv_lifetimes import CsvLifetimeLimits, CsvLifetimeSchema
 from veridist.domain.arrays import (

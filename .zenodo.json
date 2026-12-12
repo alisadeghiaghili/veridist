@@ -2,8 +2,8 @@
   "title": "Veridist",
   "description": "Evidence-first Python distribution fitting with reproducible inference, reliability models, resumable execution, and explicit statistical contracts.",
   "upload_type": "software",
-  "publication_date": "2026-12-09",
-  "version": "2.3.0",
+  "publication_date": "2026-12-12",
+  "version": "2.4.0",
   "creators": [
     {
       "name": "Sadeghi Aghili, Seyed Ali"
