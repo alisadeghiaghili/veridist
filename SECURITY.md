@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-`veridist` 2.3.x is the supported public release line; the current release is
-2.3.0. Fixes are published as patch releases on the 2.3.x line. The frozen
+`veridist` 2.4.x is the supported public release line; the current release is
+2.4.0. Fixes are published as patch releases on the 2.4.x line. The frozen
 legacy `distfit-pro` package under `legacy/` (repository root packaging is
 retired) is not a supported release line and receives no security fixes.
 

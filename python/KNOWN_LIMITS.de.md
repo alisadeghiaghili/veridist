@@ -1,6 +1,6 @@
-# Bekannte Grenzen von Veridist 2.3
+# Bekannte Grenzen von Veridist 2.4
 
-Dieses Dokument definiert die Release-Grenze 2.3 für Paketversion `2.3.0`.
+Dieses Dokument definiert die Release-Grenze 2.4 für Paketversion `2.4.0`.
 
 ## Was diese Grenzen in häufigen Anwendungen bedeuten
 

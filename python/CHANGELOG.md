@@ -4,7 +4,7 @@ This changelog covers only the nested `veridist` package. The repository-root
 legacy changelog describes the frozen `distfit_pro` history and is not a
 Veridist release record.
 
-## [Unreleased]
+## [2.4.0] - 2026-12-12
 
 ### Added
 
@@ -20,6 +20,15 @@ Veridist release record.
   unavailable: a censored source given to another family is refused with the
   new `CENSORED_FIT_UNAVAILABLE` code before any read, and a status outside
   `{0, 1}` with the new `STATUS_VALUE_INVALID` code.
+
+### Fixed
+
+- CSV lifetime execution no longer treats a tolerated trailing blank record as
+  a missing chunk (issue #131). The schema-tolerated trailing blank record at
+  end of input is dropped silently, and the terminal record count now stops at
+  the first blank record, so the accepted data prefix covers the terminal
+  extent exactly and the delivery-layer comparison cannot report a phantom
+  missing chunk.
 
 ## [2.3.0] - 2026-12-09
 

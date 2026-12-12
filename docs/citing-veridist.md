@@ -4,7 +4,7 @@ Cite the released version that produced your result. In a report or reproducible
 analysis, also state the model family and relevant data assumptions. The
 canonical machine-readable record is [`CITATION.cff`](../CITATION.cff).
 
-The examples below cite Veridist 2.3.0. For another release, take the version,
+The examples below cite Veridist 2.4.0. For another release, take the version,
 publication date, and release URL from `CITATION.cff`; do not represent an
 unversioned repository page as the exact software release.
 
@@ -40,15 +40,15 @@ The author's verified ORCID iD is
 ## IEEE
 
 ```text
-S. A. Sadeghi Aghili, “Veridist,” ver. 2.3.0, Dec. 2026. [Online]. Available:
-https://github.com/alisadeghiaghili/veridist/releases/tag/v2.3.0
+S. A. Sadeghi Aghili, “Veridist,” ver. 2.4.0, Dec. 2026. [Online]. Available:
+https://github.com/alisadeghiaghili/veridist/releases/tag/v2.4.0
 ```
 
 ## APA 7
 
 ```text
-Sadeghi Aghili, S. A. (2026). Veridist (Version 2.3.0) [Computer software].
-https://github.com/alisadeghiaghili/veridist/releases/tag/v2.3.0
+Sadeghi Aghili, S. A. (2026). Veridist (Version 2.4.0) [Computer software].
+https://github.com/alisadeghiaghili/veridist/releases/tag/v2.4.0
 ```
 
 ## BibTeX
@@ -61,11 +61,11 @@ shown on the Zenodo record of the release you cite (for example
 @software{sadeghi_aghili_veridist_2026,
   author  = {Sadeghi Aghili, Seyed Ali},
   title   = {Veridist},
-  version = {2.3.0},
+  version = {2.4.0},
   month   = dec,
   year    = {2026},
   doi     = {10.5281/zenodo.23269843},
-  url     = {https://github.com/alisadeghiaghili/veridist/releases/tag/v2.3.0}
+  url     = {https://github.com/alisadeghiaghili/veridist/releases/tag/v2.4.0}
 }
 ```
 
@@ -76,9 +76,9 @@ TY  - COMP
 AU  - Sadeghi Aghili, Seyed Ali
 TI  - Veridist
 PY  - 2026
-DA  - 2026/12/09
-VL  - 2.3.0
-UR  - https://github.com/alisadeghiaghili/veridist/releases/tag/v2.3.0
+DA  - 2026/12/12
+VL  - 2.4.0
+UR  - https://github.com/alisadeghiaghili/veridist/releases/tag/v2.4.0
 ER  -
 ```
 
@@ -90,8 +90,8 @@ ER  -
   <contributors><authors><author>Sadeghi Aghili, Seyed Ali</author></authors></contributors>
   <titles><title>Veridist</title></titles>
   <dates><year>2026</year></dates>
-  <volume>2.3.0</volume>
-  <urls><related-urls><url>https://github.com/alisadeghiaghili/veridist/releases/tag/v2.3.0</url></related-urls></urls>
+  <volume>2.4.0</volume>
+  <urls><related-urls><url>https://github.com/alisadeghiaghili/veridist/releases/tag/v2.4.0</url></related-urls></urls>
 </record>
 ```
 
@@ -103,36 +103,36 @@ ER  -
   "type": "software",
   "title": "Veridist",
   "author": [{"family": "Sadeghi Aghili", "given": "Seyed Ali"}],
-  "version": "2.3.0",
-  "issued": {"date-parts": [[2026, 12, 9]]},
-  "URL": "https://github.com/alisadeghiaghili/veridist/releases/tag/v2.3.0"
+  "version": "2.4.0",
+  "issued": {"date-parts": [[2026, 12, 12]]},
+  "URL": "https://github.com/alisadeghiaghili/veridist/releases/tag/v2.4.0"
 }
 ```
 
 ## Chicago author-date
 
 ```text
-Sadeghi Aghili, Seyed Ali. 2026. Veridist, version 2.3.0. Computer software.
-https://github.com/alisadeghiaghili/veridist/releases/tag/v2.3.0.
+Sadeghi Aghili, Seyed Ali. 2026. Veridist, version 2.4.0. Computer software.
+https://github.com/alisadeghiaghili/veridist/releases/tag/v2.4.0.
 ```
 
 ## MLA 9
 
 ```text
-Sadeghi Aghili, Seyed Ali. Veridist. Version 2.3.0, 09 Dec. 2026,
-https://github.com/alisadeghiaghili/veridist/releases/tag/v2.3.0.
+Sadeghi Aghili, Seyed Ali. Veridist. Version 2.4.0, 12 Dec. 2026,
+https://github.com/alisadeghiaghili/veridist/releases/tag/v2.4.0.
 ```
 
 ## Harvard
 
 ```text
-Sadeghi Aghili, S.A. (2026) Veridist. Version 2.3.0 [Computer software]. Available at:
-https://github.com/alisadeghiaghili/veridist/releases/tag/v2.3.0 (Accessed: date).
+Sadeghi Aghili, S.A. (2026) Veridist. Version 2.4.0 [Computer software]. Available at:
+https://github.com/alisadeghiaghili/veridist/releases/tag/v2.4.0 (Accessed: date).
 ```
 
 ## Vancouver
 
 ```text
-Sadeghi Aghili SA. Veridist [computer program]. Version 2.3.0. 2026 Dec 09. Available
-from: https://github.com/alisadeghiaghili/veridist/releases/tag/v2.3.0
+Sadeghi Aghili SA. Veridist [computer program]. Version 2.4.0. 2026 Dec 09. Available
+from: https://github.com/alisadeghiaghili/veridist/releases/tag/v2.4.0
 ```

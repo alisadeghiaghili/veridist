@@ -1,5 +1,5 @@
 {% set name = "veridist" %}
-{% set version = "2.3.0" %}
+{% set version = "2.4.0" %}
 
 package:
   name: {{ name|lower }}
@@ -7,7 +7,7 @@ package:
 
 source:
   url: https://github.com/alisadeghiaghili/veridist/releases/download/v{{ version }}/veridist-{{ version }}.tar.gz
-  sha256: c16be3c91c2071b847d2954d1b33c947c9311900b8d8e31a499d03828956b6ee
+  sha256: 6760a4dc57b528e773687e37b3c0e10a50aedb2ceb5cb3ffc5ff9eda35e9644a
 
 build:
   noarch: python
