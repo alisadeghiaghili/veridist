@@ -29,7 +29,7 @@ class RequiredQualityArtifactTests(unittest.TestCase):
 
     def test_adr_index_lists_every_decision_id_with_a_title_and_nothing_else(self) -> None:
         index = json.loads(ADR_INDEX.read_text(encoding="utf-8"))
-        self.assertEqual(list(index), [f"ADR-{number:04d}" for number in range(1, 24)])
+        self.assertEqual(list(index), [f"ADR-{number:04d}" for number in range(1, 25)])
         for adr, title in index.items():
             with self.subTest(adr=adr):
                 self.assertIsInstance(title, str)
