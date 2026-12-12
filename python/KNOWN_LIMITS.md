@@ -103,10 +103,12 @@ This document defines the 2.3 release boundary for package version `2.3.0`.
   leases until explicit release. It is a logical retained-payload bound, not a
   portable RSS ceiling.
 - `SCALE-ENGINE`: `veridist.scale` fits the six registered families to exact,
-  uncensored, finite observations that are read in bounded batches. Right
-  censoring, frequency and analytic weights, truncation, covariates, and free
-  location parameters are not supported at scale; use the in-memory fits for
-  censored data. The sources are numpy arrays, Parquet files, Arrow tables,
+  finite observations that are read in bounded batches; the exponential family
+  additionally fits independent right-censored observations through the source's
+  status column (0 = independent right censoring, 1 = exact event; since 2.4.0).
+  Frequency and analytic weights, truncation, covariates, free location
+  parameters, left censoring and interval censoring are not supported at scale;
+  use the in-memory fits for those kinds of data. The sources are numpy arrays, Parquet files, Arrow tables,
   readers, and streams (`veridist[arrow]`), Polars frames (`veridist[polars]`),
   and DuckDB relations (`veridist[duckdb]`); a source class of your own is not
   part of the public API. Only sources whose partitions have a fingerprint

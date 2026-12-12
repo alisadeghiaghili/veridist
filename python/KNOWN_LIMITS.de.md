@@ -117,10 +117,14 @@ Dieses Dokument definiert die Release-Grenze 2.3 für Paketversion `2.3.0`.
   aktive Verbraucher-Leases bis zur ausdrücklichen Freigabe. Sie ist eine
   logische Grenze für gehaltene Nutzdaten, keine portable RSS-Obergrenze.
 - `SCALE-ENGINE`: `veridist.scale` passt die sechs registrierten Familien an
-  exakte, unzensierte, endliche Beobachtungen an, die in begrenzten Stapeln
-  gelesen werden. Rechtszensierung, Häufigkeits- und analytische Gewichte,
-  Trunkierung, Kovariaten und freie Ortsparameter werden im großen Maßstab nicht
-  unterstützt; verwenden Sie für zensierte Daten die Anpassungen im Speicher.
+  exakte, endliche Beobachtungen an, die in begrenzten Stapeln gelesen werden;
+  die exponential Familie zusätzlich passt unabhängige rechtszensierte
+  Beobachtungen über die Statusspalte der Quelle an (0 = unabhängige
+  Rechtszensierung, 1 = exaktes Ereignis; seit 2.4.0). Häufigkeits- und
+  analytische Gewichte, Trunkierung, Kovariaten, freie Ortsparameter,
+  Linkszensierung und Intervallzensierung werden im großen Maßstab nicht
+  unterstützt; verwenden Sie für diese Arten von Daten die Anpassungen im
+  Speicher.
   Die Quellen sind numpy-Arrays, Parquet-Dateien, Arrow-Tabellen, -Reader und
   -Streams (`veridist[arrow]`), Polars-Frames (`veridist[polars]`) und
   DuckDB-Relationen (`veridist[duckdb]`); eine eigene Quellklasse gehört nicht

@@ -279,7 +279,44 @@ source + evidence + CI).
   workflow gap this exposed is closed by the `--write-denominators` helper in
   #137.
 
-### Release decision (pending maintainer confirmation)
+### Completed on 2026-12-12
+
+- **R0 released as 2.3.0** (Option A): tag `v2.3.0` on `9c9fa86`; the
+  release-assets workflow rebuilt both distributions deterministically,
+  verified them against the conda-forge recipe sha (the Linux sdist sha fixed
+  in #141) and created the GitHub Release. The `pypi` environment gained a
+  required-reviewer gate the same day, and the publish workflow gained an
+  explicit dispatch path (#144) because a GITHUB_TOKEN-created release does
+  not trigger other workflows.
+- **WP-1 slices 1–3 merged** (#140 and #143): the exact
+  `ExponentialCensoredState` vertical, `NumpySource(status=...)`,
+  `status_column=` on every file and frame source, Parquet fingerprints
+  covering the status column, executor / reference / property coverage and the
+  EN/FA/DE documentation. The scale censored fit is bit-identical to the
+  in-memory censored fit (reference differential, tolerance 0.0).
+- **WP-1 slice 4 merged** (#148): censored evidence cells on the
+  scale-engine ladder, artifact schema 2. The wording update and the 2.4.0
+  candidate evidence run ride the 2.4.0 track.
+
+### Open reported issues (recorded 2026-12-12)
+
+- **#131 (P0, bug):** `fit_exponential_csv` refuses a single trailing blank
+  record with `MISSING_CHUNK`, contradicting the documented tolerance in
+  `KNOWN_LIMITS.md`; the lower adapter handles the case, the user-facing API
+  does not. Small, isolated (adapters), independent of WP-1. **Scheduled:**
+  TDD fix (RED: trailing-blank reproduction test) right after the 2.3.0
+  release; ships as a patch (2.3.1) unless the maintainer bundles it into
+  2.4.0.
+- **#132 (performance):** `ppf`/`cdf` for gamma/normal/lognormal wrap scalar
+  kernels through `numpy.frompyfunc` (`_vectorized.py`), so large inputs cost
+  element-by-element (audit: `ppf(gamma)` ≈ 3.2 s per 10k points). **Scheduled
+  as side track S4:** vectorized kernels with equivalence tests against the
+  scalar kernels plus retained before/after benchmark evidence; the kernels
+  are critical production scope, so the ADR-0006 gates apply in full. Runs
+  between work packages; slots ahead of WP-2 only if the maintainer
+  re-prioritises.
+
+### Release decision (resolved: Option A, 2026-12-09)
 
 `main` now carries a substantial **unreleased, CI-verified** increment:
 left/interval-censored and truncation observation types, column constructors,
@@ -323,22 +360,26 @@ or run in parallel according to capacity.
 
 ### Immediate execution list (in order)
 
-1. **E1 — merge #137** when its CI is green (watcher active).
+1. **E1 — merge #137** when its CI is green (watcher active). **Done** (recorded above).
 2. **E2 — local cleanup:** remove the diagnostic worktree (`.pip-tmp/clean-wt`),
    `.venv`/`.venv-uv`, `.pip-tmp`, `.artifacts-tmp`, and the diagnostic branch
-   after #135's closure is recorded.
+   after #135's closure is recorded. **Pending** — the cleanup runs after the
+   2.4.0 release (the worktrees carry the WP-1 branches until then).
 3. **E3 — decision (maintainer):** the local `main` has diverged from
    `origin/main` (35 unpushed local commits); reset, reconcile, or keep.
-4. **E4 — decision (maintainer):** release option A or B. Under A, prepare
-   R0 as `chore(release): prepare 2.3.0` following the 2.2.1 precedent:
-   version bump, CHANGELOG release section, `KNOWN_LIMITS*` sync check, the
-   full ADR-0010 gate set, then tag.
+   **Resolved 2026-12-09:** local `main` reset to `origin/main`.
+4. **E4 — decision (maintainer):** release option A or B. **Resolved:**
+   Option A; R0 shipped as 2.3.0 on 2026-12-12 (see the record above).
 5. **E5 — decision (maintainer):** the internal `ado` mirror has received
    none of this work (all pushes went to GitHub `origin`); mirror or not.
+   **Resolved:** GitHub only.
 6. **E6 — start WP-1** (TDD vertical): RED tests for censored ingestion in the
    scale engine → bounded-batch censored accumulation → digest identity across
    batch size/partition/executor/resume → censored cells in the evidence
    ladder → `KNOWN_LIMITS` and matrix update in the same change → release R1.
+   **In progress:** slices 1–4 merged (#140, #143, #148); the wording change
+   rides the 2.4.0 track; the censored evidence artifact is produced by the
+   2.4.0 candidate run of `scale-evidence.yml`.
 7. **E7 — new direction (maintainer, 2026-12-12):** WP-12 (Polars-first data
    ergonomics) and WP-13 (distributed scale tier via PySpark) added as Phase 5.
    The first executable step is the WP-13 spike: arbitrary-precision integer
