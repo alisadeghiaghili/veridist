@@ -24,6 +24,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
             "python tools/build_reproducible.py --project . --output dist-b",
             "cmp dist-a/*.whl dist-b/*.whl",
             "cmp dist-a/*.tar.gz dist-b/*.tar.gz",
+            "Record the built digests as check annotations",
+            'echo "::notice file=$name::built $name sha256=$sha256"',
             "python tools/check_release_metadata.py --repository-root .. --sdist",
             "python -m twine check dist/*",
             "python tools/check_release_artifacts.py",
