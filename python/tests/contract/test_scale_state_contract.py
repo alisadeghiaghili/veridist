@@ -72,6 +72,7 @@ class ErrorTypeTests(unittest.TestCase):
             {
                 "NON_FINITE_VALUE",
                 "VALUE_OUT_OF_SUPPORT",
+                "STATUS_VALUE_INVALID",
                 "OBSERVATION_LIMIT_EXCEEDED",
                 "TOTAL_NOT_REPRESENTABLE",
                 "INCOMPATIBLE_STATE",

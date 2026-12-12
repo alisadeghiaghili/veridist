@@ -42,6 +42,7 @@ class ErrorCodeContractTests(unittest.TestCase):
         self.assertEqual(
             sorted(code.value for code in ScaleSourceErrorCode),
             [
+                "CENSORED_FIT_UNAVAILABLE",
                 "COLUMN_NOT_FOUND",
                 "LOSSY_CAST",
                 "NAN_VALUE",

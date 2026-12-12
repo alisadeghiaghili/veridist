@@ -18,41 +18,19 @@ msgstr ""
 msgid "Large data with `veridist.scale`"
 msgstr "داده‌های بزرگ با `veridist.scale`"
 
-#: 8556ae71c1424529b98f58724eac0c53 docs/source/large-data.md:4
-msgid ""
-"`veridist.scale` fits the six families to exact observations that are "
-"read from files, dataframes or a database in bounded batches, so the "
-"memory a fit needs does not grow with the number of rows. This page "
-"explains how to choose a source, how often the data is read, how to read "
-"it in parallel, how to continue an interrupted run, and how far the "
-"results can be trusted. Import the engine with `from veridist import "
-"scale`; its names are not exported at the top level of the package."
-msgstr ""
-"`veridist.scale` شش خانواده را به مشاهدات دقیقی برازش می‌دهد که در "
-"دسته‌های محدود از فایل‌ها، دیتافریم‌ها یا یک پایگاه داده خوانده می‌شوند؛ "
-"بنابراین حافظه‌ای که برازش لازم دارد با تعداد سطرها رشد نمی‌کند. این صفحه"
-" توضیح می‌دهد چگونه منبع داده را انتخاب کنید، داده چند بار خوانده می‌شود،"
-" چگونه آن را موازی بخوانید، چگونه یک اجرای قطع‌شده را ادامه دهید و تا چه "
-"حد می‌توان به نتایج اعتماد کرد. موتور را با `from veridist import scale` "
-"وارد کنید؛ نام‌های آن در سطح بالای بسته صادر نمی‌شوند."
+#: ../../python/docs/source/large-data.md:4
+#: 0d77d2270b784b569cdb570883e80877
+msgid "`veridist.scale` fits the six families to exact observations that are read from files, dataframes or a database in bounded batches, so the memory a fit needs does not grow with the number of rows; a source that carries a status column additionally lets the exponential family fit independent right-censored observations. This page explains how to choose a source, how often the data is read, how to read it in parallel, how to continue an interrupted run, and how far the results can be trusted. Import the engine with `from veridist import scale`; its names are not exported at the top level of the package."
+msgstr "`veridist.scale` شش خانواده را به مشاهدات دقیقی برازش می‌دهد که در دسته‌های محدود از فایل‌ها، دیتافریم‌ها یا یک پایگاه داده خوانده می‌شوند؛ بنابراین حافظه‌ای که برازش لازم دارد با تعداد سطرها رشد نمی‌کند؛ منبعی که ستون وضعیتی همراه دارد، علاوه بر این، به خانوادهٔ نمایی امکان می‌دهد مشاهدات سانسور راست مستقل را برازش دهد. این صفحه توضیح می‌دهد چگونه منبع داده را انتخاب کنید، داده چند بار خوانده می‌شود، چگونه آن را موازی بخوانید، چگونه یک اجرای قطع‌شده را ادامه دهید و تا چه حد می‌توان به نتایج اعتماد کرد. موتور را با `from veridist import scale` وارد کنید؛ نام‌های آن در سطح بالای بسته صادر نمی‌شوند."
 
 #: 943ea41e5a2c484f84fa6aa963678f58 docs/source/large-data.md:6
 msgid "What the scale engine does and does not do"
 msgstr "کارهایی که موتور scale انجام می‌دهد و نمی‌دهد"
 
-#: 2ee8ef9e2d47420db54d6a0e7e947ab1 docs/source/large-data.md:8
-msgid ""
-"The engine takes exact observations only: finite numbers without "
-"censoring, weights or truncation. It supports all six families: "
-"`exponential`, `normal`, `gamma` and `lognormal` read the data once, and "
-"`weibull_min` and `gumbel_right` read it several times. Right censoring "
-"at scale is not supported yet; use the in-memory `fit` for censored data."
-msgstr ""
-"موتور فقط مشاهدات دقیق می‌پذیرد: عددهای متناهی بدون سانسور، وزن یا برش. "
-"هر شش خانواده پشتیبانی می‌شوند: `exponential`، `normal`، `gamma` و "
-"`lognormal` داده را یک بار می‌خوانند و `weibull_min` و `gumbel_right` آن "
-"را چند بار می‌خوانند. سانسور راست در مقیاس بزرگ هنوز پشتیبانی نمی‌شود؛ "
-"برای داده‌های سانسورشده از `fit` درون‌حافظه‌ای استفاده کنید."
+#: ../../python/docs/source/large-data.md:8
+#: d4337796ff4b462089fc1b7936d3a041
+msgid "The engine takes finite numbers: exact observations for every family, and — through a source that carries a status column — independent right-censored observations for the exponential family. It supports all six families: `exponential`, `normal`, `gamma` and `lognormal` read the data once, and `weibull_min` and `gumbel_right` read it several times. Left and interval censoring, weights and truncation at scale are not supported; use the in-memory `fit` for those kinds of data."
+msgstr "موتور عددهای متناهی را می‌پذیرد: مشاهدات دقیق برای هر خانواده، و — از طریق منبعی که ستون وضعیتی همراه دارد — مشاهدات سانسور راست مستقل برای خانوادهٔ نمایی. هر شش خانواده پشتیبانی می‌شوند: `exponential`، `normal`، `gamma` و `lognormal` داده را یک بار می‌خوانند و `weibull_min` و `gumbel_right` آن را چند بار می‌خوانند. سانسور چپ و فاصله‌ای، وزن و برش در مقیاس بزرگ پشتیبانی نمی‌شوند؛ برای آن گونه‌ها از داده از `fit` درون‌حافظه‌ای استفاده کنید."
 
 #: 557eb69fc8e64143aa9aea8ee9772617 docs/source/large-data.md:10
 msgid ""
@@ -98,15 +76,10 @@ msgstr ""
 "(partition) تقسیم می‌شود که می‌توان مستقل از هم خواند. نام کلاس‌ها همان "
 "سازنده‌ها هستند:"
 
-#: cf3d4f18c5f345f68bfd30273c99a340 docs/source/large-data.md:18
-msgid ""
-"`NumpySource(values, partition_rows=None)` reads a one-dimensional numpy "
-"array in place. It has one partition, or one per `partition_rows` rows, "
-"and every partition has a content fingerprint."
-msgstr ""
-"`NumpySource(values, partition_rows=None)` یک آرایهٔ یک‌بعدی numpy را در "
-"همان جا می‌خواند. یک افراز دارد، یا یک افراز به ازای هر `partition_rows` "
-"سطر، و هر افراز اثر انگشت محتوایی دارد."
+#: ../../python/docs/source/large-data.md:18
+#: 3ec31e4dfecc47248d443c1b5ae409ac
+msgid "`NumpySource(values, partition_rows=None, status=None)` reads a one-dimensional numpy array in place. It has one partition, or one per `partition_rows` rows, and every partition has a content fingerprint. With `status` — an array of the same length holding 0 for an independent right censoring and 1 for an exact event — the source is censored: its batches are `(times, status)` pairs, the exponential fit takes the right-censored vertical, and every other family is refused with `CENSORED_FIT_UNAVAILABLE` before any read."
+msgstr "`NumpySource(values, partition_rows=None, status=None)` یک آرایهٔ یک‌بعدی numpy را در همان جا می‌خواند. یک افراز دارد، یا یک افراز به ازای هر `partition_rows` سطر، و هر افراز اثر انگشت محتوایی دارد. با `status` — آرایه‌ای به همان طول که 0 را برای سانسور راست مستقل و 1 را برای رویداد دقیق نگه می‌دارد — منبع سانسورشده است: دسته‌های آن جفت‌های `(times, status)` هستند، برازش نمایی، vertical سانسور راست را برمی‌دارد، و هر خانوادهٔ دیگری پیش از هر خوانش با `CENSORED_FIT_UNAVAILABLE` رد می‌شود."
 
 #: 817d8c1694e24e95b0f80709e1a0f8e0 docs/source/large-data.md:19
 msgid ""
@@ -193,17 +166,10 @@ msgstr ""
 "`NON_FINITE_VALUE`) که پیش از استفاده از هر مقداری برمی‌خیزد و هرگز هیچ "
 "مقدار داده‌ای را در خود ندارد."
 
-#: docs/source/large-data.md:28 ecca269c77414e2aaa65a540737e53c8
-msgid ""
-"A value outside the support of the family, such as a negative time, is a "
-"`ScaleStateError` with the code `VALUE_OUT_OF_SUPPORT`. As in memory, "
-"`gamma`, `lognormal` and `weibull_min` return it instead as the fit "
-"failure `INVALID_SUPPORT`."
-msgstr ""
-"مقداری خارج از تکیه‌گاه خانواده، مثلاً یک زمان منفی، یک `ScaleStateError`"
-" با کد `VALUE_OUT_OF_SUPPORT` است. همان‌طور که در حافظه، `gamma`، "
-"`lognormal` و `weibull_min` آن را در عوض به‌صورت شکست برازش "
-"`INVALID_SUPPORT` برمی‌گردانند."
+#: ../../python/docs/source/large-data.md:28
+#: c6e65a57f47a4f289f0051e44e7cf1a3
+msgid "A value outside the support of the family, such as a negative time, is a `ScaleStateError` with the code `VALUE_OUT_OF_SUPPORT`. As in memory, `gamma`, `lognormal` and `weibull_min` return it instead as the fit failure `INVALID_SUPPORT`. A censored batch additionally refuses a status outside `{0, 1}` with the code `STATUS_VALUE_INVALID`."
+msgstr "مقداری خارج از تکیه‌گاه خانواده، مثلاً یک زمان منفی، یک `ScaleStateError` با کد `VALUE_OUT_OF_SUPPORT` است. همان‌طور که در حافظه، `gamma`، `lognormal` و `weibull_min` آن را در عوض به‌صورت شکست برازش `INVALID_SUPPORT` برمی‌گردانند. یک دستهٔ سانسورشده افزون بر این، یک وضعیت خارج از `{0, 1}` را با کد `STATUS_VALUE_INVALID` رد می‌کند."
 
 #: 8d06d80a805b4e839832898f2bf5a90f docs/source/large-data.md:50
 msgid "Families, passes and the pass budget"
@@ -676,19 +642,10 @@ msgstr ""
 "می‌شوند. یک `NumpySource` آرایه‌ای را می‌خواند که خودتان از پیش در حافظه "
 "دارید."
 
-#: 9b45eb07c1f04b37ab2c4c3018618018 docs/source/large-data.md:259
-msgid ""
-"Not supported at scale: right censoring, weights, truncation, covariates,"
-" distributed executors, checkpoint stores other than local SQLite, source"
-" classes of your own, and bootstrap or refit Monte Carlo tests. The <a "
-"href=\"../../KNOWN_LIMITS.md\">known limits</a> record the exact "
-"boundary."
-msgstr ""
-"در مقیاس بزرگ پشتیبانی نمی‌شود: سانسور راست، وزن، برش، هم‌متغیرها، "
-"اجراکننده‌های توزیع‌شده، ذخیره‌گاه‌های نقطهٔ بازرسی غیر از SQLite محلی، "
-"کلاس‌های منبع خودتان، و آزمون‌های بوت‌استرپ یا مونت‌کارلوی بازبرازش. <a "
-"href=\"../../KNOWN_LIMITS.fa.md\">محدودیت‌های شناخته‌شده</a> مرز دقیق را "
-"ثبت کرده‌اند."
+#: ../../python/docs/source/large-data.md:259
+#: 0e6211427b5b4866849e2a9b4180ce77
+msgid "Not supported at scale: left and interval censoring, weights, truncation, covariates, distributed executors, checkpoint stores other than local SQLite, source classes of your own, and bootstrap or refit Monte Carlo tests. The <a href=\"../../KNOWN_LIMITS.md\">known limits</a> record the exact boundary."
+msgstr "در مقیاس بزرگ پشتیبانی نمی‌شود: سانسور چپ و فاصله‌ای، وزن، برش، همپوشانی، اجراکننده‌های توزیع‌شده، انبارهای checkpoint به‌جز SQLite محلی، کلاس‌های منبع شما، و آزمون‌های مونت‌کارلو bootstrap یا refit. <a href=\"../../KNOWN_LIMITS.md\">محدودیت‌های شناخته‌شده</a> مرز دقیق را ثبت می‌کنند."
 
 #: docs/source/large-data.md:261 f69e6305b8e8418099c738bab4e06835
 msgid ""
@@ -844,31 +801,15 @@ msgstr ""
 "داده، یک منبع یا یک ذخیره‌گاه بستگی دارد یک `VeridistError` و یک "
 "`ValueError` است با `code` بسته و بدون مقدار داده، مسیر یا اثر انگشت:"
 
-#: a5a54141d78a4eb89946467bfd9e4405 docs/source/large-data.md:280
-msgid ""
-"`ScaleSourceError`: the codes `OPTIONAL_DEPENDENCY_MISSING`, "
-"`COLUMN_NOT_FOUND`, `UNSUPPORTED_DTYPE`, `LOSSY_CAST`, `NULL_VALUE`, "
-"`NAN_VALUE`, `NON_FINITE_VALUE`, `SOURCE_NOT_FOUND`, `SOURCE_UNREADABLE`,"
-" `SOURCE_CONSUMED`, `PARTITION_CHANGED`, `SPOOL_REQUIRED`, "
-"`SPOOL_LIMIT_EXCEEDED`, `SPOOL_CHANGED` and `SPOOL_UNAVAILABLE`."
-msgstr ""
-"`ScaleSourceError`: کدهای `OPTIONAL_DEPENDENCY_MISSING`، "
-"`COLUMN_NOT_FOUND`، `UNSUPPORTED_DTYPE`، `LOSSY_CAST`، `NULL_VALUE`، "
-"`NAN_VALUE`، `NON_FINITE_VALUE`، `SOURCE_NOT_FOUND`، `SOURCE_UNREADABLE`،"
-" `SOURCE_CONSUMED`، `PARTITION_CHANGED`، `SPOOL_REQUIRED`، "
-"`SPOOL_LIMIT_EXCEEDED`، `SPOOL_CHANGED` و `SPOOL_UNAVAILABLE`."
+#: ../../python/docs/source/large-data.md:280
+#: 6d0762a80a7345c8a13eb5c4f48da652
+msgid "`ScaleSourceError`: the codes `OPTIONAL_DEPENDENCY_MISSING`, `COLUMN_NOT_FOUND`, `UNSUPPORTED_DTYPE`, `LOSSY_CAST`, `NULL_VALUE`, `NAN_VALUE`, `NON_FINITE_VALUE`, `CENSORED_FIT_UNAVAILABLE`, `SOURCE_NOT_FOUND`, `SOURCE_UNREADABLE`, `SOURCE_CONSUMED`, `PARTITION_CHANGED`, `SPOOL_REQUIRED`, `SPOOL_LIMIT_EXCEEDED`, `SPOOL_CHANGED` and `SPOOL_UNAVAILABLE`."
+msgstr "`ScaleSourceError`: کدهای `OPTIONAL_DEPENDENCY_MISSING`، `COLUMN_NOT_FOUND`، `UNSUPPORTED_DTYPE`، `LOSSY_CAST`، `NULL_VALUE`، `NAN_VALUE`، `NON_FINITE_VALUE`، `CENSORED_FIT_UNAVAILABLE`، `SOURCE_NOT_FOUND`، `SOURCE_UNREADABLE`، `SOURCE_CONSUMED`، `PARTITION_CHANGED`، `SPOOL_REQUIRED`، `SPOOL_LIMIT_EXCEEDED`، `SPOOL_CHANGED` و `SPOOL_UNAVAILABLE`."
 
-#: docs/source/large-data.md:268 f7640290bde4456b884bd687524a5ab1
-msgid ""
-"`ScaleStateError`: the codes `NON_FINITE_VALUE`, `VALUE_OUT_OF_SUPPORT`, "
-"`OBSERVATION_LIMIT_EXCEEDED`, `TOTAL_NOT_REPRESENTABLE`, "
-"`INCOMPATIBLE_STATE`, `STATE_BYTES_INVALID`, `STATE_TAG_MISMATCH` and "
-"`STATE_VERSION_UNSUPPORTED`."
-msgstr ""
-"`ScaleStateError`: کدهای `NON_FINITE_VALUE`، `VALUE_OUT_OF_SUPPORT`، "
-"`OBSERVATION_LIMIT_EXCEEDED`، `TOTAL_NOT_REPRESENTABLE`، "
-"`INCOMPATIBLE_STATE`، `STATE_BYTES_INVALID`، `STATE_TAG_MISMATCH` و "
-"`STATE_VERSION_UNSUPPORTED`."
+#: ../../python/docs/source/large-data.md:281
+#: 0ae9ed9d7cc34d69b5c951f354148a90
+msgid "`ScaleStateError`: the codes `NON_FINITE_VALUE`, `VALUE_OUT_OF_SUPPORT`, `STATUS_VALUE_INVALID`, `OBSERVATION_LIMIT_EXCEEDED`, `TOTAL_NOT_REPRESENTABLE`, `INCOMPATIBLE_STATE`, `STATE_BYTES_INVALID`, `STATE_TAG_MISMATCH` and `STATE_VERSION_UNSUPPORTED`."
+msgstr "`ScaleStateError`: کدهای `NON_FINITE_VALUE`، `VALUE_OUT_OF_SUPPORT`، `STATUS_VALUE_INVALID`، `OBSERVATION_LIMIT_EXCEEDED`، `TOTAL_NOT_REPRESENTABLE`، `INCOMPATIBLE_STATE`، `STATE_BYTES_INVALID`، `STATE_TAG_MISMATCH` و `STATE_VERSION_UNSUPPORTED`."
 
 #: 5f3e047cb9be4adc824863e299db81f0 docs/source/large-data.md:282
 msgid ""

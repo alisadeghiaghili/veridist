@@ -160,6 +160,36 @@ def require_positive(values: Any) -> None:
         raise ScaleStateError(ScaleStateErrorCode.VALUE_OUT_OF_SUPPORT)
 
 
+def require_status_values(status: Any) -> None:
+    """Refuse a status value outside ``{0, 1}`` with ``STATUS_VALUE_INVALID``.
+
+    The censored-batch gate: a status of 0 is an independent right censoring and
+    1 an exact event; left censoring (2), interval censoring (3) and any other
+    value are refused at scale until their fits exist. ``status`` is a float64
+    array the caller has already checked (see :func:`float64_batch` and
+    :func:`require_finite`).
+
+    :param status: float64 array — the status values to check.
+    :returns: ``None`` when every element is 0 or 1.
+    :raises ScaleStateError: with ``STATUS_VALUE_INVALID`` when any element is
+        neither 0 nor 1.
+
+    Example::
+
+        >>> import numpy as np
+        >>> from veridist.scale._kernels import require_status_values
+        >>> require_status_values(np.array([0.0, 1.0])) is None
+        True
+        >>> require_status_values(np.array([2.0]))
+        Traceback (most recent call last):
+            ...
+        veridist.scale._errors.ScaleStateError: STATUS_VALUE_INVALID
+    """
+
+    if not ((status == 0.0) | (status == 1.0)).all():
+        raise ScaleStateError(ScaleStateErrorCode.STATUS_VALUE_INVALID)
+
+
 def logarithms(values: Any) -> Any:
     """Per-element ``numpy.log`` of finite strictly positive values (always finite).
 

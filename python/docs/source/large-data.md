@@ -1,11 +1,11 @@
 (veridist-large-data)=
 # Large data with `veridist.scale`
 
-`veridist.scale` fits the six families to exact observations that are read from files, dataframes or a database in bounded batches, so the memory a fit needs does not grow with the number of rows. This page explains how to choose a source, how often the data is read, how to read it in parallel, how to continue an interrupted run, and how far the results can be trusted. Import the engine with `from veridist import scale`; its names are not exported at the top level of the package.
+`veridist.scale` fits the six families to exact observations that are read from files, dataframes or a database in bounded batches, so the memory a fit needs does not grow with the number of rows; a source that carries a status column additionally lets the exponential family fit independent right-censored observations. This page explains how to choose a source, how often the data is read, how to read it in parallel, how to continue an interrupted run, and how far the results can be trusted. Import the engine with `from veridist import scale`; its names are not exported at the top level of the package.
 
 ## What the scale engine does and does not do
 
-The engine takes exact observations only: finite numbers without censoring, weights or truncation. It supports all six families: `exponential`, `normal`, `gamma` and `lognormal` read the data once, and `weibull_min` and `gumbel_right` read it several times. Right censoring at scale is not supported yet; use the in-memory `fit` for censored data.
+The engine takes finite numbers: exact observations for every family, and — through a source that carries a status column — independent right-censored observations for the exponential family. It supports all six families: `exponential`, `normal`, `gamma` and `lognormal` read the data once, and `weibull_min` and `gumbel_right` read it several times. Left and interval censoring, weights and truncation at scale are not supported; use the in-memory `fit` for those kinds of data.
 
 `scale.fit(source, family)` returns a `ScaleFitResult`. Its `fit` attribute is the same success or failure class that the in-memory fit of the family returns, and its `scale` attribute is a `ScaleProvenance`: a closed record of the partitions, the row count, the passes, the digest of the state the numbers were computed from, and the numeric environment. The record holds no data value.
 
@@ -15,7 +15,7 @@ Parquet, Arrow, Polars and DuckDB sources need an optional extra: `pip install "
 
 A source names the column it reads when you build it, and is cut into partitions that can be read independently. The class names are the constructors:
 
-* `NumpySource(values, partition_rows=None)` reads a one-dimensional numpy array in place. It has one partition, or one per `partition_rows` rows, and every partition has a content fingerprint.
+* `NumpySource(values, partition_rows=None, status=None)` reads a one-dimensional numpy array in place. It has one partition, or one per `partition_rows` rows, and every partition has a content fingerprint. With `status` — an array of the same length holding 0 for an independent right censoring and 1 for an exact event — the source is censored: its batches are `(times, status)` pairs, the exponential fit takes the right-censored vertical, and every other family is refused with `CENSORED_FIT_UNAVAILABLE` before any read.
 * `ParquetSource(paths, column, root=None, content_hash=False)` reads one column of Parquet files or directories, with one partition per file and row group. The fingerprint is a metadata fingerprint, or a content fingerprint with `content_hash=True`.
 * `ArrowSource(data, column)` reads a pyarrow `Table`, `RecordBatch` or `RecordBatchReader`, or any object that exports `__arrow_c_stream__`. It has one partition and no fingerprint. A table or a batch can be read again; a reader or a stream can be read once.
 * `PolarsSource(frame, column)` reads a Polars `DataFrame` or `LazyFrame` with one partition and no fingerprint, running a lazy plan with the streaming engine of Polars.
@@ -25,7 +25,7 @@ A fingerprint says what a partition covers. A content fingerprint hashes the dat
 
 Every source applies the same value policy before a value reaches a statistic. A `float64` column is used as it is, a `float32` column is widened exactly, an integer column is accepted only when every value has magnitude at most `2**53`, and every other type is refused. A null is refused, never dropped, and so are NaN and infinity. A refusal is a `ScaleSourceError` with a closed code (`COLUMN_NOT_FOUND`, `UNSUPPORTED_DTYPE`, `LOSSY_CAST`, `NULL_VALUE`, `NAN_VALUE` or `NON_FINITE_VALUE`) raised before any value is used, and it never contains a data value.
 
-A value outside the support of the family, such as a negative time, is a `ScaleStateError` with the code `VALUE_OUT_OF_SUPPORT`. As in memory, `gamma`, `lognormal` and `weibull_min` return it instead as the fit failure `INVALID_SUPPORT`.
+A value outside the support of the family, such as a negative time, is a `ScaleStateError` with the code `VALUE_OUT_OF_SUPPORT`. As in memory, `gamma`, `lognormal` and `weibull_min` return it instead as the fit failure `INVALID_SUPPORT`. A censored batch additionally refuses a status outside `{0, 1}` with the code `STATUS_VALUE_INVALID`.
 
 ```python
 import numpy as np
@@ -256,7 +256,7 @@ Across environments, bit identity is not promised. Results agree to within the r
 
 A worker holds one batch (at most `max_rows` values, 2 MiB of `float64` at the default) and a state whose size does not depend on the number of rows. This is a logical bound and not a promise about the memory of the process, which also holds the buffers of the libraries; with several workers the batches add up. A `NumpySource` reads an array that you already hold in memory.
 
-Not supported at scale: right censoring, weights, truncation, covariates, distributed executors, checkpoint stores other than local SQLite, source classes of your own, and bootstrap or refit Monte Carlo tests. The <a href="../../KNOWN_LIMITS.md">known limits</a> record the exact boundary.
+Not supported at scale: left and interval censoring, weights, truncation, covariates, distributed executors, checkpoint stores other than local SQLite, source classes of your own, and bootstrap or refit Monte Carlo tests. The <a href="../../KNOWN_LIMITS.md">known limits</a> record the exact boundary.
 
 Every name in `veridist.scale.__all__` is public API. It is not removed or changed incompatibly within a major version, and a deprecated form keeps working with a `DeprecationWarning` until the next major version, as everywhere in Veridist. The private modules `veridist.scale._*` and the byte formats of states, stores and spools are not API.
 
@@ -277,8 +277,8 @@ These are descriptive measurements of those runs, on one kind of data and one Py
 
 Mistakes in the call are `TypeError` or `ValueError`. Every refusal that depends on the data, a source or a store is a `VeridistError` and a `ValueError` with a closed `code` and no data value, path or fingerprint:
 
-* `ScaleSourceError`: the codes `OPTIONAL_DEPENDENCY_MISSING`, `COLUMN_NOT_FOUND`, `UNSUPPORTED_DTYPE`, `LOSSY_CAST`, `NULL_VALUE`, `NAN_VALUE`, `NON_FINITE_VALUE`, `SOURCE_NOT_FOUND`, `SOURCE_UNREADABLE`, `SOURCE_CONSUMED`, `PARTITION_CHANGED`, `SPOOL_REQUIRED`, `SPOOL_LIMIT_EXCEEDED`, `SPOOL_CHANGED` and `SPOOL_UNAVAILABLE`.
-* `ScaleStateError`: the codes `NON_FINITE_VALUE`, `VALUE_OUT_OF_SUPPORT`, `OBSERVATION_LIMIT_EXCEEDED`, `TOTAL_NOT_REPRESENTABLE`, `INCOMPATIBLE_STATE`, `STATE_BYTES_INVALID`, `STATE_TAG_MISMATCH` and `STATE_VERSION_UNSUPPORTED`.
+* `ScaleSourceError`: the codes `OPTIONAL_DEPENDENCY_MISSING`, `COLUMN_NOT_FOUND`, `UNSUPPORTED_DTYPE`, `LOSSY_CAST`, `NULL_VALUE`, `NAN_VALUE`, `NON_FINITE_VALUE`, `CENSORED_FIT_UNAVAILABLE`, `SOURCE_NOT_FOUND`, `SOURCE_UNREADABLE`, `SOURCE_CONSUMED`, `PARTITION_CHANGED`, `SPOOL_REQUIRED`, `SPOOL_LIMIT_EXCEEDED`, `SPOOL_CHANGED` and `SPOOL_UNAVAILABLE`.
+* `ScaleStateError`: the codes `NON_FINITE_VALUE`, `VALUE_OUT_OF_SUPPORT`, `STATUS_VALUE_INVALID`, `OBSERVATION_LIMIT_EXCEEDED`, `TOTAL_NOT_REPRESENTABLE`, `INCOMPATIBLE_STATE`, `STATE_BYTES_INVALID`, `STATE_TAG_MISMATCH` and `STATE_VERSION_UNSUPPORTED`.
 * `ScaleCheckpointError`: the codes `SOURCE_REVISION_UNAVAILABLE`, `INCREMENTAL_UNSUPPORTED`, `JOB_EXISTS`, `JOB_MISMATCH`, `PARTITION_MISSING`, `PARTITION_ADDED`, `PARTITION_STATE_CONFLICT`, `LEDGER_MISMATCH`, `STORE_FORMAT_UNSUPPORTED`, `STORE_DECODE_FAILED`, `STORE_DIGEST_MISMATCH`, `STORE_STORAGE_FAILED` and `STORE_COMMIT_UNCERTAIN`.
 * `ScaleInferenceError`: the codes `FIT_NOT_PROFILABLE`, `PROFILE_NOT_CONVERGED`, `PROFILE_UNBOUNDED`, `PROFILE_NOT_COMPUTABLE`, `GOF_FIT_NOT_AVAILABLE`, `GOF_NOT_REPRESENTABLE` and `GOF_RESOLUTION_UNSUPPORTED`.
 * `PassBudgetError`: the codes `PASS_BUDGET_INSUFFICIENT` and `PASS_BUDGET_EXCEEDED`.

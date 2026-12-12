@@ -1,4 +1,4 @@
-"""End-to-end fitting from a source of exact observations.
+"""End-to-end fitting from a source of exact (and right-censored) observations.
 
 ``fit(source, family)`` returns the result of the in-memory fit of the family together
 with a scale provenance record. The estimate does not depend on the batch size, the
@@ -7,9 +7,14 @@ bytes and its digest are identical for every such choice within one numeric
 environment, and so are the result bits.
 
 One-pass families: ``exponential``, ``normal``, ``gamma`` and ``lognormal`` on exact
-(uncensored) data. The partitions of ``source`` are folded into the family's exact state
-(:mod:`veridist.scale._one_pass`) and the maximum-likelihood estimate is computed from the
-exact statistics of that state (:mod:`veridist.scale._estimates`).
+(uncensored) data. A source that carries a status column (``has_status``) is a
+censored source: ``fit`` then folds the exponential family's censored state
+(:class:`~veridist.scale._one_pass.ExponentialCensoredState`) over the
+ ``(times, status)`` batch pairs the source yields, and refuses every other family
+with ``CENSORED_FIT_UNAVAILABLE`` before any read. The partitions of ``source`` are
+folded into the family's exact state (:mod:`veridist.scale._one_pass`) and the
+maximum-likelihood estimate is computed from the exact statistics of that state
+(:mod:`veridist.scale._estimates`).
 
 Multi-pass families: ``weibull_min`` and ``gumbel_right`` on exact data. The source is read
 several times, as planned by :mod:`veridist.scale._planner` and carried out by
@@ -109,6 +114,7 @@ from veridist.scale._errors import (
     ScaleStateErrorCode,
 )
 from veridist.scale._estimates import (
+    fit_exponential_censored_state,
     fit_exponential_state,
     fit_gamma_state,
     fit_lognormal_state,
@@ -122,7 +128,13 @@ from veridist.scale._multi_pass import (
     fit_gumbel_right,
     fit_weibull_min,
 )
-from veridist.scale._one_pass import ExponentialState, GammaState, LognormalState, NormalState
+from veridist.scale._one_pass import (
+    ExponentialCensoredState,
+    ExponentialState,
+    GammaState,
+    LognormalState,
+    NormalState,
+)
 from veridist.scale._partition_store import SQLitePartitionStore
 from veridist.scale._pilot import GumbelPilotState, PilotState, WeibullPilotState
 from veridist.scale._planner import (
@@ -234,6 +246,11 @@ _PLANS: Final[dict[FamilyId, _Plan]] = {
     FamilyId.GAMMA: _Plan(GammaState, fit_gamma_state, _gamma_invalid_support),
     FamilyId.LOGNORMAL: _Plan(LognormalState, fit_lognormal_state, _lognormal_invalid_support),
 }
+
+_CENSORED_EXPONENTIAL_PLAN: Final[_Plan] = _Plan(
+    ExponentialCensoredState, fit_exponential_censored_state, None
+)
+"""The right-censored exponential vertical: the only censored fit at scale so far."""
 
 
 _MULTI_PASS: Final[dict[FamilyId, Callable[[Source, PassLedger, PassEngine], MultiPassResult]]] = {
@@ -525,7 +542,12 @@ def fit(
     recompute_changed: bool = False,
     allow_removed: bool = False,
 ) -> ScaleFitResult:
-    """Fit ``family`` to the exact observations of ``source``.
+    """Fit ``family`` to the observations of ``source``.
+
+    Every family fits exact observations; the exponential family also fits
+    independent right-censored observations when the source carries a status
+    column (``has_status``). Any other family given a censored source is refused
+    with ``CENSORED_FIT_UNAVAILABLE`` before any read.
 
     ``family`` is a :class:`~veridist.families.registry.FamilyId` or its string value
     (``TypeError`` for anything else, ``ValueError`` for an unknown name).
@@ -576,8 +598,10 @@ def fit(
         that would need a pass beyond the budget; no estimate is returned in
         either case.
     :raises ScaleSourceError: for the value-policy refusals of the source,
-        ``SPOOL_REQUIRED`` for a single-use source without a spool, and the
-        checkpoint refusals of a changed, missing or added partition.
+        ``CENSORED_FIT_UNAVAILABLE`` for a source with a status column given to a
+        family without a censored fit, ``SPOOL_REQUIRED`` for a single-use source
+        without a spool, and the checkpoint refusals of a changed, missing or
+        added partition.
     :raises ScaleStateError: for the state refusals (``NON_FINITE_VALUE``,
         ``OBSERVATION_LIMIT_EXCEEDED``, ``TOTAL_NOT_REPRESENTABLE``,
         ``INCOMPATIBLE_STATE`` and the stored-state codes), with the one
@@ -626,6 +650,10 @@ def fit(
     resolved = resolve_executor(executor)
     request = resolve_checkpoint(checkpoint, resume, incremental, recompute_changed, allow_removed)
     plan = _PLANS.get(spec.id)
+    if bool(getattr(source, "has_status", False)):
+        if spec.id is not FamilyId.EXPONENTIAL:
+            raise ScaleSourceError(ScaleSourceErrorCode.CENSORED_FIT_UNAVAILABLE)
+        plan = _CENSORED_EXPONENTIAL_PLAN
     if request is not None:
         refuse_incremental(request, multi_pass=plan is None)
     if plan is None:
