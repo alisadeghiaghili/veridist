@@ -16,6 +16,16 @@ pass as a bare ``ImportError``.
 * :class:`ParquetSource` reads one column of one or more Parquet files, one
   partition per (file, row group), pushing the projection down to the reader.
 
+A status column. Both sources take ``status_column=`` (a field name different
+from the projected one): the source is then *censored*, its batches are
+``(times, status)`` pairs over the same rows, both columns go through the value
+policy, and a fit takes the right-censored exponential vertical (every other
+family is refused with ``CENSORED_FIT_UNAVAILABLE``). A Parquet fingerprint
+covers the status column like the projected one: at the ``METADATA`` level its
+chunks' metadata joins the record, and at the ``CONTENT`` level its stored bytes
+are hashed too. The exact path is untouched: without ``status_column`` the
+records and digests are the ones before the censored vertical.
+
 Parquet fingerprints. The default level is ``METADATA``: a digest of a canonical
 record of the partition's file identity (path relative to the declared root,
 else absolute, in POSIX form), the file size and modification time in
@@ -224,6 +234,48 @@ def column_batches(batches: Any, index: int, max_rows: int) -> Iterator[Any]:
         raise ScaleSourceError(ScaleSourceErrorCode.SOURCE_UNREADABLE) from error
 
 
+def pair_batches(
+    batches: Any, time_index: int, status_index: int, max_rows: int
+) -> Iterator[tuple[Any, Any]]:
+    """Zero-copy ``(times, status)`` pairs of at most ``max_rows`` rows, validated.
+
+    Every batch is sliced at the cap and both columns go through
+    :func:`arrow_float64`, so the value policy and its error codes apply to the
+    times and to the statuses of every slice; the ``{0, 1}`` check of the
+    statuses themselves happens at fold time, in the state. An Arrow failure
+    while reading a batch is ``SOURCE_UNREADABLE``.
+
+    :param batches: an iterable of Arrow record batches (or a record-batch reader).
+    :param time_index: the column projected as the times.
+    :param status_index: the column projected as the statuses.
+    :param max_rows: the rows of one slice, at least 1.
+    :returns: an iterator of ``(times, status)`` pairs of one-dimensional
+        float64 arrays of at most ``max_rows`` rows.
+    :raises ScaleSourceError: as :func:`arrow_float64`, and ``SOURCE_UNREADABLE``
+        for an Arrow failure.
+
+    Example::
+
+        >>> import pyarrow as pa
+        >>> from veridist.scale._arrow import pair_batches
+        >>> table = pa.table({"x": [1.0, 2.0], "s": [1, 0]})
+        >>> [(t.tolist(), s.tolist())
+        ...  for t, s in pair_batches(table.to_batches(), 0, 1, 2)]
+        [([1.0, 2.0], [1.0, 0.0])]
+    """
+
+    pa = pyarrow_module()
+    try:
+        for batch in batches:
+            for start in range(0, batch.num_rows, max_rows):
+                sliced = batch.slice(start, max_rows)
+                yield arrow_float64(sliced.column(time_index)), arrow_float64(
+                    sliced.column(status_index)
+                )
+    except pa.ArrowException as error:
+        raise ScaleSourceError(ScaleSourceErrorCode.SOURCE_UNREADABLE) from error
+
+
 def check_column_name(column: object) -> str:
     """The column name, or a ``TypeError``: it must be a non-empty string.
 
@@ -246,13 +298,46 @@ def check_column_name(column: object) -> str:
     return column
 
 
+def check_status_column_name(column: str, status_column: object) -> str | None:
+    """The status column name, or ``None``: a non-empty name different from ``column``.
+
+    :param column: the projected time column name (already checked).
+    :param status_column: ``None`` (an exact source) or the status column name.
+    :returns: ``status_column`` itself when it is a non-empty ``str`` different
+        from ``column``; ``None`` when ``status_column`` is ``None``.
+    :raises TypeError: for an object that is neither a non-empty ``str`` nor
+        ``None`` (an empty string included).
+    :raises ValueError: when the status column is the time column itself.
+
+    Example::
+
+        >>> from veridist.scale._arrow import check_status_column_name
+        >>> check_status_column_name("x", "s")
+        's'
+        >>> check_status_column_name("x", None) is None
+        True
+        >>> check_status_column_name("x", "x")
+        Traceback (most recent call last):
+            ...
+        ValueError: status_column must differ from column
+    """
+
+    if status_column is None:
+        return None
+    name = check_column_name(status_column)
+    if name == column:
+        raise ValueError("status_column must differ from column")
+    return name
+
+
 class ArrowSource:
     """A single-partition source over Arrow data; see the module documentation.
 
     The data is a ``pyarrow.Table``, a ``pyarrow.RecordBatch`` (both can be read
     again) or a ``pyarrow.RecordBatchReader`` / an object exporting the Arrow C
     stream interface (read once: ``single_use`` is ``True``). The one partition
-    has fingerprint level ``NONE``, so it is not resumable.
+    has fingerprint level ``NONE``, so it is not resumable. With ``status_column``
+    the source is censored and its batches are ``(times, status)`` pairs.
 
     Example::
 
@@ -274,31 +359,53 @@ class ArrowSource:
         Traceback (most recent call last):
             ...
         veridist.scale._errors.ScaleSourceError: SOURCE_CONSUMED
+        >>> censored = pa.table({"x": [1.0, 2.0], "s": [1, 0]})
+        >>> source = ArrowSource(censored, "x", status_column="s")
+        >>> [(t.tolist(), s.tolist()) for t, s in source.batches(source.partitions()[0])]
+        [([1.0, 2.0], [1.0, 0.0])]
     """
 
     PARTITION_ID: Final = "arrow"
 
-    __slots__ = ("_batches", "_consumed", "_index", "_reader", "_rows")
+    __slots__ = (
+        "_batches",
+        "_consumed",
+        "_index",
+        "_reader",
+        "_rows",
+        "_status_index",
+    )
 
-    def __init__(self, data: object, column: str) -> None:
+    def __init__(
+        self, data: object, column: str, *, status_column: str | None = None
+    ) -> None:
         """Bind the source to one column of ``data``; nothing is read yet.
 
         :param data: a ``pyarrow.Table``, a ``pyarrow.RecordBatch``, a
             ``pyarrow.RecordBatchReader`` or any object exporting the Arrow C
             stream interface (``__arrow_c_stream__``).
         :param column: the name of the column to project; a non-empty string.
-        :raises TypeError: for a column that is not a non-empty string, or data
-            that is none of the four.
-        :raises ScaleSourceError: with ``COLUMN_NOT_FOUND`` when the column is not
-            the schema's exactly once, or ``SOURCE_UNREADABLE`` when a stream
-            object cannot be turned into a reader.
+        :param status_column: ``None`` (an exact source) or the name of the
+            status column (0 = independent right censoring, 1 = exact event),
+            a non-empty string different from ``column``; the source is then
+            censored and yields ``(times, status)`` pairs.
+        :raises TypeError: for a column that is not a non-empty string, a
+            ``status_column`` that is neither a non-empty string nor ``None``,
+            or data that is none of the four.
+        :raises ValueError: when the status column is the time column itself.
+        :raises ScaleSourceError: with ``COLUMN_NOT_FOUND`` when the column (or
+            the status column) is not the schema's exactly once, or
+            ``SOURCE_UNREADABLE`` when a stream object cannot be turned into a
+            reader.
         """
         check_column_name(column)
+        status = check_status_column_name(column, status_column)
         pa = pyarrow_module()
         self._batches: tuple[Any, ...] | None = None
         self._reader: Any = None
         self._rows: int | None = None
         self._consumed = False
+        self._status_index: int | None = None
         if isinstance(data, pa.Table):
             schema = data.schema
             self._batches, self._rows = tuple(data.to_batches()), data.num_rows
@@ -319,6 +426,8 @@ class ArrowSource:
                 "or expose __arrow_c_stream__"
             )
         self._index = column_index(schema, column)
+        if status is not None:
+            self._status_index = column_index(schema, status)
 
     @property
     def single_use(self) -> bool:
@@ -329,6 +438,12 @@ class ArrowSource:
         """
 
         return self._reader is not None
+
+    @property
+    def has_status(self) -> bool:
+        """Whether the source carries a status column (right-censored fits)."""
+
+        return self._status_index is not None
 
     def partitions(self) -> tuple[Partition, ...]:
         """The one partition: no fingerprint, hence not resumable.
@@ -362,13 +477,15 @@ class ArrowSource:
     ) -> Iterator[Any]:
         """Validated float64 batches of at most ``max_rows`` rows.
 
-        A source built from a reader or a stream object can be read once; a second
-        call is ``SOURCE_CONSUMED`` (an exhausted stream would otherwise look like
-        an empty one).
+        An exact source yields plain float64 arrays; a censored source yields
+        ``(times, status)`` pairs over the same rows. A source built from a reader
+        or a stream object can be read once; a second call is ``SOURCE_CONSUMED``
+        (an exhausted stream would otherwise look like an empty one).
 
         :param partition: the partition this source returned from ``partitions()``.
         :param max_rows: the rows of one batch, at least 1.
-        :returns: an iterator of one-dimensional float64 arrays.
+        :returns: an iterator of one-dimensional float64 arrays, or of
+            ``(times, status)`` pairs for a censored source.
         :raises ValueError: for a ``max_rows`` that is not a built-in integer of at
             least 1, or a partition that is not this source's.
         :raises ScaleSourceError: with ``SOURCE_CONSUMED`` for a second read of a
@@ -379,11 +496,15 @@ class ArrowSource:
         if not isinstance(partition, Partition) or partition.id != self.PARTITION_ID:
             raise ValueError("partition does not belong to this source")
         if self._reader is None:
-            return column_batches(self._batches, self._index, bound)
+            if self._status_index is None:
+                return column_batches(self._batches, self._index, bound)
+            return pair_batches(self._batches, self._index, self._status_index, bound)
         if self._consumed:
             raise ScaleSourceError(ScaleSourceErrorCode.SOURCE_CONSUMED)
         self._consumed = True
-        return column_batches(self._reader, self._index, bound)
+        if self._status_index is None:
+            return column_batches(self._reader, self._index, bound)
+        return pair_batches(self._reader, self._index, self._status_index, bound)
 
 
 def _stat_text(value: object) -> str:
@@ -517,6 +638,31 @@ def row_group_record(
     )
 
 
+def status_record(
+    row_group: Any,
+    status_column: str,
+    status_type: str,
+    content: str | None,
+) -> tuple[object, ...]:
+    """The canonical record of the status column of one row group.
+
+    :param row_group: the Parquet row-group metadata.
+    :param status_column: the status column name and ``status_type`` its Arrow
+        type.
+    :param content: the SHA-256 of the status column chunks' stored bytes, or
+        ``None`` at the ``METADATA`` level.
+    :returns: the record appended to :func:`row_group_record`'s record when the
+        source is censored; an exact source's record stays byte-identical.
+    """
+
+    return (
+        status_column,
+        status_type,
+        tuple(_chunk_record(chunk) for chunk in _projected_chunks(row_group, status_column)),
+        content,
+    )
+
+
 class ParquetSource:
     """One column of one or more Parquet files, one partition per (file, row group).
 
@@ -525,7 +671,9 @@ class ParquetSource:
     their POSIX identity. ``root`` declares the directory that identities are
     relative to; a single directory argument is its own root. Without a root,
     identities are absolute paths. ``content_hash=True`` selects the ``CONTENT``
-    fingerprint level (see the module documentation).
+    fingerprint level (see the module documentation). ``status_column=`` makes
+    the source censored: its batches are ``(times, status)`` pairs and the
+    fingerprint covers the status column like the projected one.
 
     Example::
 
@@ -537,7 +685,8 @@ class ParquetSource:
         >>> from veridist.scale._arrow import ParquetSource
         >>> directory = tempfile.mkdtemp()
         >>> path = os.path.join(directory, "a.parquet")
-        >>> pq.write_table(pa.table({"x": [1.0, 2.0, 3.0, 4.0]}), path, row_group_size=2)
+        >>> table = pa.table({"x": [1.0, 2.0, 3.0, 4.0], "s": [1, 0, 1, 0]})
+        >>> pq.write_table(table, path, row_group_size=2)
         >>> source = ParquetSource(path, "x")
         >>> partitions = source.partitions()
         >>> len(partitions), partitions[0].id.endswith("#0")
@@ -546,13 +695,17 @@ class ParquetSource:
         [[1.0, 2.0]]
         >>> ParquetSource(path, "x", content_hash=True).partitions()[0].fingerprint_level.value
         'content'
+        >>> censored = ParquetSource(path, "x", status_column="s")
+        >>> [(t.tolist(), s.tolist())
+        ...  for t, s in censored.batches(censored.partitions()[0], max_rows=10)]
+        [([1.0, 2.0], [1.0, 0.0])]
         >>> shutil.rmtree(directory)
     """
 
     WORKER_MODULES: Final = ("pyarrow", "pyarrow.parquet")
     """What a worker process imports before its first task."""
 
-    __slots__ = ("_column", "_content_hash", "_files")
+    __slots__ = ("_column", "_content_hash", "_files", "_status_column")
 
     def __init__(
         self,
@@ -561,6 +714,7 @@ class ParquetSource:
         *,
         root: str | os.PathLike[str] | None = None,
         content_hash: bool = False,
+        status_column: str | None = None,
     ) -> None:
         """Resolve ``paths`` into the ordered file table; nothing is read yet.
 
@@ -571,10 +725,18 @@ class ParquetSource:
             absolute identities (a single directory argument is its own root).
         :param content_hash: ``True`` selects the ``CONTENT`` fingerprint level,
             one extra read of the projected column per :meth:`partitions` call.
-        :raises TypeError: for a column that is not a non-empty string or a
-            ``content_hash`` that is not a ``bool``.
+        :param status_column: ``None`` (an exact source) or the name of the
+            status column (0 = independent right censoring, 1 = exact event),
+            a non-empty string different from ``column``; the source is then
+            censored, yields ``(times, status)`` pairs and its fingerprint
+            covers the status column. The column itself is checked when the
+            metadata is read (:meth:`partitions` or :meth:`batches`).
+        :raises TypeError: for a column that is not a non-empty string, a
+            ``status_column`` that is neither a non-empty string nor ``None``, or
+            a ``content_hash`` that is not a ``bool``.
         :raises ValueError: for an empty sequence of paths, a file outside the
-            declared root or a file listed more than once.
+            declared root, a file listed more than once, or a status column that
+            is the time column itself.
         :raises ScaleSourceError: with ``SOURCE_NOT_FOUND`` when no Parquet file
             is found.
         """
@@ -582,6 +744,7 @@ class ParquetSource:
         if type(content_hash) is not bool:
             raise TypeError("content_hash must be a bool")
         self._content_hash = content_hash
+        self._status_column = check_status_column_name(column, status_column)
         entries = [paths] if isinstance(paths, str | os.PathLike) else list(paths)
         if not entries:
             raise ValueError("paths must not be empty")
@@ -604,6 +767,12 @@ class ParquetSource:
         """The name of the projected column (a component of the job identity)."""
 
         return self._column
+
+    @property
+    def has_status(self) -> bool:
+        """Whether the source carries a status column (right-censored fits)."""
+
+        return self._status_column is not None
 
     @staticmethod
     def _expand(path: Path) -> list[Path]:
@@ -645,16 +814,19 @@ class ParquetSource:
         size, modification time, row-group position and size and the projected
         column chunks' metadata (see the module documentation); with
         ``content_hash`` the level is ``CONTENT`` and the stored bytes are hashed
-        too.
+        too. A censored source's record also holds the status column's name, type
+        and chunks (and, at the ``CONTENT`` level, the hash of its stored bytes).
 
         :returns: the partitions, each with its fingerprint and level.
         :raises ScaleSourceError: with ``SOURCE_UNREADABLE`` when a file cannot be
             stat'ed or opened, or its metadata read (or, at the ``CONTENT`` level,
-            a hash read that returns a short block).
+            a hash read that returns a short block), and with ``COLUMN_NOT_FOUND``
+            for a censored source whose status column is not in a file's schema.
         """
 
         pq = pyarrow_parquet_module()
         pa = pyarrow_module()
+        status_name = self._status_column
         found: list[Partition] = []
         try:
             for identity, path in self._files.items():
@@ -663,6 +835,11 @@ class ParquetSource:
                     schema = parquet.schema_arrow
                     index = column_index(schema, self._column)
                     column_type = str(schema.field(index).type)
+                    status_index: int | None = None
+                    status_type: str | None = None
+                    if status_name is not None:
+                        status_index = column_index(schema, status_name)
+                        status_type = str(schema.field(status_index).type)
                     metadata = parquet.metadata
                     for group in range(metadata.num_row_groups):
                         row_group = metadata.row_group(group)
@@ -681,6 +858,16 @@ class ParquetSource:
                             column_type,
                             content,
                         )
+                        if status_index is not None:
+                            assert status_name is not None and status_type is not None
+                            status_content = None
+                            if self._content_hash:
+                                status_content = _content_digest(
+                                    path, _projected_chunks(row_group, status_name)
+                                )
+                            record += status_record(
+                                row_group, status_name, status_type, status_content
+                            )
                         found.append(
                             Partition(
                                 f"{identity}#{group}",
@@ -714,11 +901,13 @@ class ParquetSource:
         """Validated float64 batches of one row group, at most ``max_rows`` rows each.
 
         The row group's presence and row count are checked against the descriptor;
-        a mismatch is ``PARTITION_CHANGED``.
+        a mismatch is ``PARTITION_CHANGED``. A censored source yields
+        ``(times, status)`` pairs over the same rows.
 
         :param partition: the partition this source returned from ``partitions()``.
         :param max_rows: the rows of one batch, at least 1.
-        :returns: an iterator of one-dimensional float64 arrays.
+        :returns: an iterator of one-dimensional float64 arrays, or of
+            ``(times, status)`` pairs for a censored source.
         :raises ValueError: for a ``max_rows`` that is not a built-in integer of at
             least 1, or a partition that is not this source's.
         :raises ScaleSourceError: with ``PARTITION_CHANGED`` for a row group that
@@ -744,7 +933,8 @@ class ParquetSource:
 
         A row group that is gone, or whose row count differs from the descriptor,
         is ``PARTITION_CHANGED``; an operating-system or Arrow failure is
-        ``SOURCE_UNREADABLE``.
+        ``SOURCE_UNREADABLE``. A censored source projects the status column too
+        and yields ``(times, status)`` pairs.
         """
         try:
             with pq.ParquetFile(path) as parquet:
@@ -754,9 +944,21 @@ class ParquetSource:
                 ):
                     raise ScaleSourceError(ScaleSourceErrorCode.PARTITION_CHANGED)
                 column_index(parquet.schema_arrow, self._column)
-                reader = parquet.iter_batches(
-                    batch_size=max_rows, row_groups=[group], columns=[self._column]
-                )
-                yield from column_batches(reader, 0, max_rows)
+                if self._status_column is None:
+                    reader = parquet.iter_batches(
+                        batch_size=max_rows, row_groups=[group], columns=[self._column]
+                    )
+                    yield from column_batches(reader, 0, max_rows)
+                else:
+                    column_index(parquet.schema_arrow, self._status_column)
+                    reader = parquet.iter_batches(
+                        batch_size=max_rows,
+                        row_groups=[group],
+                        columns=[self._column, self._status_column],
+                    )
+                    # ``iter_batches`` keeps the requested projection order (not
+                    # the file's column order), so the time column is 0 and the
+                    # status column is 1 whatever the schema of the file.
+                    yield from pair_batches(reader, 0, 1, max_rows)
         except (OSError, pa.ArrowException) as error:
             raise ScaleSourceError(ScaleSourceErrorCode.SOURCE_UNREADABLE) from error

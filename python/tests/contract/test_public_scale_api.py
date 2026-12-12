@@ -267,6 +267,7 @@ class SignatureTests(unittest.TestCase):
                 ("column", "POSITIONAL_OR_KEYWORD", "<required>"),
                 ("root", "KEYWORD_ONLY", None),
                 ("content_hash", "KEYWORD_ONLY", False),
+                ("status_column", "KEYWORD_ONLY", None),
             ],
         )
         self.assertEqual(
@@ -274,6 +275,7 @@ class SignatureTests(unittest.TestCase):
             [
                 ("data", "POSITIONAL_OR_KEYWORD", "<required>"),
                 ("column", "POSITIONAL_OR_KEYWORD", "<required>"),
+                ("status_column", "KEYWORD_ONLY", None),
             ],
         )
         self.assertEqual(
@@ -281,6 +283,7 @@ class SignatureTests(unittest.TestCase):
             [
                 ("frame", "POSITIONAL_OR_KEYWORD", "<required>"),
                 ("column", "POSITIONAL_OR_KEYWORD", "<required>"),
+                ("status_column", "KEYWORD_ONLY", None),
             ],
         )
         self.assertEqual(
@@ -288,6 +291,7 @@ class SignatureTests(unittest.TestCase):
             [
                 ("source", "POSITIONAL_OR_KEYWORD", "<required>"),
                 ("column", "POSITIONAL_OR_KEYWORD", "<required>"),
+                ("status_column", "KEYWORD_ONLY", None),
             ],
         )
 

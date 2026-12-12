@@ -18,7 +18,13 @@ from tests.unit.scale_source_oracle import ListSource
 from veridist.scale._arrow import ArrowSource, ParquetSource
 from veridist.scale._duckdb import DuckDBSource
 from veridist.scale._errors import ScaleSourceError, ScaleSourceErrorCode
-from veridist.scale._one_pass import ExponentialState, GammaState, LognormalState, NormalState
+from veridist.scale._one_pass import (
+    ExponentialCensoredState,
+    ExponentialState,
+    GammaState,
+    LognormalState,
+    NormalState,
+)
 from veridist.scale._polars import PolarsSource
 from veridist.scale._sources import NumpySource, Partition, fold, fold_partition
 
@@ -240,6 +246,134 @@ class LayoutInvarianceTests(unittest.TestCase):
     def test_a_listed_source_with_no_values_folds_to_the_empty_state(self) -> None:
         for state_type in STATES:
             self.assertEqual(fold(ListSource([[]]), state_type), state_type.empty())
+
+
+class CensoredLayoutInvarianceTests(unittest.TestCase):
+    """A censored folded state depends on the ``(time, status)`` pairs, not on storage."""
+
+    SIZE = 120
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        rng = np.random.default_rng(20261011)
+        cls.times = rng.exponential(2.5, size=cls.SIZE)
+        cls.status = np.ones(cls.SIZE, dtype=np.int64)
+        cls.status[::3] = 0
+        cls._directory = tempfile.TemporaryDirectory()
+        base = Path(cls._directory.name)
+        order = np.random.default_rng(7).permutation(cls.SIZE)
+        layouts: dict[str, tuple[np.ndarray, np.ndarray, list[int], int]] = {
+            "one file one group": (cls.times, cls.status, [cls.SIZE], cls.SIZE),
+            "one file small groups": (cls.times, cls.status, [cls.SIZE], 7),
+            "five files": (cls.times, cls.status, [24] * 5, 10),
+            "uneven files permuted": (cls.times[order], cls.status[order], [1, 50, 3, 66], 16),
+            "tiny files and groups": (cls.times, cls.status, [1, 2, 117], 20),
+        }
+        cls.layouts: dict[str, Path] = {}
+        for index, (name, (times, status, sizes, group)) in enumerate(layouts.items()):
+            root = base / f"censored{index}"
+            start = 0
+            for file_index, size in enumerate(sizes):
+                write_parquet(
+                    root / f"f{file_index:02d}.parquet",
+                    {"x": times[start : start + size], "s": status[start : start + size]},
+                    row_group_size=group,
+                )
+                start += size
+            cls.layouts[name] = root
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._directory.cleanup()
+
+    def reference(self) -> bytes:
+        source = NumpySource(self.times, status=self.status)
+        return bytes(fold(source, ExponentialCensoredState).to_bytes())
+
+    def test_every_layout_gives_the_same_state(self) -> None:
+        expected = self.reference()
+        for name, root in self.layouts.items():
+            for max_rows in MAX_ROWS:
+                with self.subTest(layout=name, max_rows=max_rows):
+                    state = fold(
+                        ParquetSource(root, "x", status_column="s"),
+                        ExponentialCensoredState,
+                        max_rows=max_rows,
+                    )
+                    self.assertEqual(state.to_bytes(), expected)
+
+    def test_one_row_batches_give_the_same_state(self) -> None:
+        root = self.layouts["five files"]
+        state = fold(
+            ParquetSource(root, "x", status_column="s"),
+            ExponentialCensoredState,
+            max_rows=1,
+        )
+        self.assertEqual(state.to_bytes(), self.reference())
+
+    def test_the_content_level_does_not_change_the_state(self) -> None:
+        expected = self.reference()
+        for name, root in self.layouts.items():
+            with self.subTest(layout=name):
+                source = ParquetSource(root, "x", status_column="s", content_hash=True)
+                self.assertEqual(
+                    fold(source, ExponentialCensoredState, max_rows=64).to_bytes(), expected
+                )
+
+    def test_partition_states_merge_to_the_same_state_in_any_order(self) -> None:
+        expected = self.reference()
+        source = ParquetSource(self.layouts["uneven files permuted"], "x", status_column="s")
+        partitions = source.partitions()
+        states = [
+            fold_partition(source, p, ExponentialCensoredState, max_rows=9)
+            for p in partitions
+        ]
+        rng = np.random.default_rng(11)
+        for _ in range(6):
+            order = rng.permutation(len(states))
+            merged = ExponentialCensoredState.empty()
+            for index in order:
+                merged = merged.merge(states[int(index)])
+            self.assertEqual(merged.to_bytes(), expected)
+        self.assertEqual(sum(p.rows or 0 for p in partitions), self.SIZE)
+
+    def test_arrow_polars_and_duckdb_agree_with_the_array_source(self) -> None:
+        expected = self.reference()
+        table = pa.table({"x": self.times, "s": self.status})
+        frame = pl.DataFrame({"x": self.times, "s": self.status})
+        relation = connect().from_arrow(table)
+        sources: dict[str, Callable[[], Any]] = {
+            "arrow table": lambda: ArrowSource(table, "x", status_column="s"),
+            "polars frame": lambda: PolarsSource(frame, "x", status_column="s"),
+            "polars lazy": lambda: PolarsSource(frame.lazy(), "x", status_column="s"),
+            "duckdb relation": lambda: DuckDBSource(relation, "x", status_column="s"),
+        }
+        for name, make in sources.items():
+            for max_rows in (1, 13, 100_000):
+                with self.subTest(source=name, max_rows=max_rows):
+                    state = fold(make(), ExponentialCensoredState, max_rows=max_rows)
+                    self.assertEqual(state.to_bytes(), expected)
+
+    def test_status_dtypes_that_widen_exactly_give_the_same_state(self) -> None:
+        expected = self.reference()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, dtype in (("i8", np.int8), ("i32", np.int32), ("f32", np.float32)):
+                path = root / f"{name}.parquet"
+                write_parquet(
+                    path,
+                    {"x": self.times, "s": self.status.astype(dtype)},
+                    row_group_size=25,
+                )
+                with self.subTest(stored=name):
+                    source = ParquetSource(path, "x", status_column="s")
+                    self.assertEqual(
+                        fold(source, ExponentialCensoredState, max_rows=11).to_bytes(), expected
+                    )
+                    widened = NumpySource(self.times, status=self.status.astype(dtype))
+                    self.assertEqual(
+                        fold(widened, ExponentialCensoredState).to_bytes(), expected
+                    )
 
 
 if __name__ == "__main__":

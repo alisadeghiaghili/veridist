@@ -68,63 +68,35 @@ msgstr ""
 msgid "Choose a source"
 msgstr "Eine Quelle wählen"
 
-#: 6739d5bb1b04470981124fffb5adadeb docs/source/large-data.md:16
-msgid ""
-"A source names the column it reads when you build it, and is cut into "
-"partitions that can be read independently. The class names are the "
-"constructors:"
-msgstr ""
-"Eine Quelle benennt beim Erzeugen die Spalte, die sie liest, und ist in "
-"Partitionen zerlegt, die unabhängig gelesen werden können. Die "
-"Klassennamen sind die Konstruktoren:"
+#: ../wt-slice2/python/docs/source/large-data.md:16
+#: 67fed27ee98148b8aa606b2fc308647a
+msgid "A source names the column it reads when you build it, and is cut into partitions that can be read independently. All five can be censored: `status` on `NumpySource` and `status_column` on the other four name the column — or array — that holds 0 for an independent right censoring and 1 for an exact event. A censored source yields `(times, status)` pairs over the same rows; both columns pass the value policy, a Parquet fingerprint covers the status column, the exponential fit takes the right-censored vertical and every other family is refused with `CENSORED_FIT_UNAVAILABLE` before any read. The class names are the constructors:"
+msgstr "Eine Quelle benennt beim Erzeugen die Spalte, die sie liest, und ist in Partitionen zerlegt, die unabhängig gelesen werden können. Alle fünf können zensiert werden: `status` bei `NumpySource` und `status_column` bei den anderen vier benennen die Spalte — oder das Array —, das 0 für eine unabhängige Rechtszensierung und 1 für ein exaktes Ereignis führt. Eine zensierte Quelle liefert `(times, status)`-Paare über denselben Zeilen; beide Spalten durchlaufen die Wertepolitik, ein Parquet-Fingerabdruck deckt die Statusspalte ab, die rechtszensierte Schiene gehört zur exponential Familie und jede andere Familie wird mit `CENSORED_FIT_UNAVAILABLE` abgewiesen, bevor irgendetwas gelesen wird. Die Klassennamen sind die Konstruktoren:"
 
-#: ../../python/docs/source/large-data.md:18
-#: 3ec31e4dfecc47248d443c1b5ae409ac
-msgid "`NumpySource(values, partition_rows=None, status=None)` reads a one-dimensional numpy array in place. It has one partition, or one per `partition_rows` rows, and every partition has a content fingerprint. With `status` — an array of the same length holding 0 for an independent right censoring and 1 for an exact event — the source is censored: its batches are `(times, status)` pairs, the exponential fit takes the right-censored vertical, and every other family is refused with `CENSORED_FIT_UNAVAILABLE` before any read."
-msgstr "`NumpySource(values, partition_rows=None, status=None)` liest ein eindimensionales numpy-Array an Ort und Stelle. Es hat eine Partition oder eine pro `partition_rows` Zeilen, und jede Partition hat einen Inhalts-Fingerprint. Mit `status` — einem Array gleicher Länge, das 0 für eine unabhängige Rechtszensierung und 1 für ein exaktes Ereignis führt — ist die Quelle zensiert: ihre Batches sind `(times, status)`-Paare, die rechtszensierte Schiene gehört zur exponential Familie, und jede andere Familie wird mit `CENSORED_FIT_UNAVAILABLE` abgewiesen, bevor irgendetwas gelesen wird."
+#: ../wt-slice2/python/docs/source/large-data.md:18
+#: a1011c44282c4ae5889982eb18f772b5
+msgid "`NumpySource(values, partition_rows=None, status=None)` reads a one-dimensional numpy array in place. It has one partition, or one per `partition_rows` rows, and every partition has a content fingerprint."
+msgstr "`NumpySource(values, partition_rows=None, status=None)` liest ein eindimensionales numpy-Array an Ort und Stelle. Es hat eine Partition oder eine pro `partition_rows` Zeilen, und jede Partition hat einen Inhalts-Fingerprint."
 
-#: 817d8c1694e24e95b0f80709e1a0f8e0 docs/source/large-data.md:19
-msgid ""
-"`ParquetSource(paths, column, root=None, content_hash=False)` reads one "
-"column of Parquet files or directories, with one partition per file and "
-"row group. The fingerprint is a metadata fingerprint, or a content "
-"fingerprint with `content_hash=True`."
-msgstr ""
-"`ParquetSource(paths, column, root=None, content_hash=False)` liest eine "
-"Spalte aus Parquet-Dateien oder -Verzeichnissen, mit einer Partition je "
-"Datei und Zeilengruppe. Der Fingerabdruck ist ein Metadaten-Fingerabdruck"
-" oder, mit `content_hash=True`, ein Inhalts-Fingerabdruck."
+#: ../wt-slice2/python/docs/source/large-data.md:19
+#: f3538f7ba6f74b5ca3c6590a981af250
+msgid "`ParquetSource(paths, column, root=None, content_hash=False, status_column=None)` reads one column of Parquet files or directories, with one partition per file and row group. The fingerprint is a metadata fingerprint, or a content fingerprint with `content_hash=True`."
+msgstr "`ParquetSource(paths, column, root=None, content_hash=False, status_column=None)` liest eine Spalte aus Parquet-Dateien oder -Verzeichnissen, mit einer Partition je Datei und Zeilengruppe. Der Fingerabdruck ist ein Metadaten-Fingerabdruck oder, mit `content_hash=True`, ein Inhalts-Fingerabdruck."
 
-#: 90979af027d64507a78fbe2311fb7989 docs/source/large-data.md:20
-msgid ""
-"`ArrowSource(data, column)` reads a pyarrow `Table`, `RecordBatch` or "
-"`RecordBatchReader`, or any object that exports `__arrow_c_stream__`. It "
-"has one partition and no fingerprint. A table or a batch can be read "
-"again; a reader or a stream can be read once."
-msgstr ""
-"`ArrowSource(data, column)` liest eine pyarrow-`Table`, einen "
-"`RecordBatch` oder einen `RecordBatchReader` oder jedes Objekt, das "
-"`__arrow_c_stream__` bereitstellt. Sie hat eine Partition und keinen "
-"Fingerabdruck. Eine Tabelle oder ein Batch kann erneut gelesen werden; "
-"ein Reader oder ein Stream nur einmal."
+#: ../wt-slice2/python/docs/source/large-data.md:20
+#: d41dcb5bad06414e843f95e7f5be8d2c
+msgid "`ArrowSource(data, column, status_column=None)` reads a pyarrow `Table`, `RecordBatch` or `RecordBatchReader`, or any object that exports `__arrow_c_stream__`. It has one partition and no fingerprint. A table or a batch can be read again; a reader or a stream can be read once."
+msgstr "`ArrowSource(data, column, status_column=None)` liest eine pyarrow-`Table`, einen `RecordBatch` oder einen `RecordBatchReader` oder jedes Objekt, das `__arrow_c_stream__` bereitstellt. Sie hat eine Partition und keinen Fingerabdruck. Eine Tabelle oder ein Batch kann erneut gelesen werden; ein Reader oder ein Stream nur einmal."
 
-#: 0e6dbe9cc5ed4862bc872c4aef92f9f8 docs/source/large-data.md:21
-msgid ""
-"`PolarsSource(frame, column)` reads a Polars `DataFrame` or `LazyFrame` "
-"with one partition and no fingerprint, running a lazy plan with the "
-"streaming engine of Polars."
-msgstr ""
-"`PolarsSource(frame, column)` liest einen Polars-`DataFrame` oder "
-"-`LazyFrame` mit einer Partition und ohne Fingerabdruck und führt einen "
-"Lazy-Plan mit der Streaming-Engine von Polars aus."
+#: ../wt-slice2/python/docs/source/large-data.md:21
+#: b74c366930ec4d85b53fb719ab601e55
+msgid "`PolarsSource(frame, column, status_column=None)` reads a Polars `DataFrame` or `LazyFrame` with one partition and no fingerprint, running a lazy plan with the streaming engine of Polars."
+msgstr "`PolarsSource(frame, column, status_column=None)` liest einen Polars-`DataFrame` oder -`LazyFrame` mit einer Partition und ohne Fingerabdruck und führt einen Lazy-Plan mit der Streaming-Engine von Polars aus."
 
-#: 2ccc7785b56548cf8ca98e34ac7c5afc docs/source/large-data.md:22
-msgid ""
-"`DuckDBSource(source, column)` reads a DuckDB relation, or a "
-"`(connection, sql)` pair, with one partition and no fingerprint."
-msgstr ""
-"`DuckDBSource(source, column)` liest eine DuckDB-Relation oder ein Paar "
-"`(connection, sql)` mit einer Partition und ohne Fingerabdruck."
+#: ../wt-slice2/python/docs/source/large-data.md:22
+#: fcc0af4e58834e9a86d3dd07a92aedbc
+msgid "`DuckDBSource(source, column, status_column=None)` reads a DuckDB relation, or a `(connection, sql)` pair, with one partition and no fingerprint."
+msgstr "`DuckDBSource(source, column, status_column=None)` liest eine DuckDB-Relation oder ein Paar `(connection, sql)` mit einer Partition und ohne Fingerabdruck."
 
 #: docs/source/large-data.md:24 f7014e4356a643cda2564ca250a147f9
 msgid ""

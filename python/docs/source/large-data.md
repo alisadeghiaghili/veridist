@@ -13,13 +13,13 @@ Parquet, Arrow, Polars and DuckDB sources need an optional extra: `pip install "
 
 ## Choose a source
 
-A source names the column it reads when you build it, and is cut into partitions that can be read independently. The class names are the constructors:
+A source names the column it reads when you build it, and is cut into partitions that can be read independently. All five can be censored: `status` on `NumpySource` and `status_column` on the other four name the column — or array — that holds 0 for an independent right censoring and 1 for an exact event. A censored source yields `(times, status)` pairs over the same rows; both columns pass the value policy, a Parquet fingerprint covers the status column, the exponential fit takes the right-censored vertical and every other family is refused with `CENSORED_FIT_UNAVAILABLE` before any read. The class names are the constructors:
 
-* `NumpySource(values, partition_rows=None, status=None)` reads a one-dimensional numpy array in place. It has one partition, or one per `partition_rows` rows, and every partition has a content fingerprint. With `status` — an array of the same length holding 0 for an independent right censoring and 1 for an exact event — the source is censored: its batches are `(times, status)` pairs, the exponential fit takes the right-censored vertical, and every other family is refused with `CENSORED_FIT_UNAVAILABLE` before any read.
-* `ParquetSource(paths, column, root=None, content_hash=False)` reads one column of Parquet files or directories, with one partition per file and row group. The fingerprint is a metadata fingerprint, or a content fingerprint with `content_hash=True`.
-* `ArrowSource(data, column)` reads a pyarrow `Table`, `RecordBatch` or `RecordBatchReader`, or any object that exports `__arrow_c_stream__`. It has one partition and no fingerprint. A table or a batch can be read again; a reader or a stream can be read once.
-* `PolarsSource(frame, column)` reads a Polars `DataFrame` or `LazyFrame` with one partition and no fingerprint, running a lazy plan with the streaming engine of Polars.
-* `DuckDBSource(source, column)` reads a DuckDB relation, or a `(connection, sql)` pair, with one partition and no fingerprint.
+* `NumpySource(values, partition_rows=None, status=None)` reads a one-dimensional numpy array in place. It has one partition, or one per `partition_rows` rows, and every partition has a content fingerprint.
+* `ParquetSource(paths, column, root=None, content_hash=False, status_column=None)` reads one column of Parquet files or directories, with one partition per file and row group. The fingerprint is a metadata fingerprint, or a content fingerprint with `content_hash=True`.
+* `ArrowSource(data, column, status_column=None)` reads a pyarrow `Table`, `RecordBatch` or `RecordBatchReader`, or any object that exports `__arrow_c_stream__`. It has one partition and no fingerprint. A table or a batch can be read again; a reader or a stream can be read once.
+* `PolarsSource(frame, column, status_column=None)` reads a Polars `DataFrame` or `LazyFrame` with one partition and no fingerprint, running a lazy plan with the streaming engine of Polars.
+* `DuckDBSource(source, column, status_column=None)` reads a DuckDB relation, or a `(connection, sql)` pair, with one partition and no fingerprint.
 
 A fingerprint says what a partition covers. A content fingerprint hashes the data bytes. A metadata fingerprint hashes what the storage reports (the file identity and size, the modification time and the statistics of the row group): it detects a replaced or rewritten file, but not an in-place edit that keeps every reported property. No fingerprint means that the source cannot be recognised again without being consumed, so it cannot be checkpointed. A fingerprint guards against accidental change; it is not authentication.
 
