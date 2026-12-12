@@ -3,9 +3,21 @@ name: publish-veridist-to-pypi
 on:
   release:
     types: [published]
+  # A release created by another workflow with GITHUB_TOKEN does not trigger
+  # this workflow (the anti-recursion rule), so the tag can also be dispatched
+  # explicitly; workflow_dispatch is exempt from that rule.
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Exact v-prefixed tag of the published release to verify and publish
+        required: true
+        type: string
 
 permissions:
   contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
 
 jobs:
   publish:
@@ -24,7 +36,7 @@ jobs:
       - name: Check out the published release tag
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -36,7 +48,7 @@ jobs:
       - name: Download published release artifacts
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
         run: |
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -70,7 +82,7 @@ jobs:
 
       - name: Validate release metadata and artifact payloads
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
         run: |
           set -euo pipefail
           sdist="$(find dist -maxdepth 1 -name '*.tar.gz' -type f)"
