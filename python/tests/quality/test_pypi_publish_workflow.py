@@ -39,11 +39,26 @@ def test_pypi_publish_workflow_pins_third_party_actions_to_a_commit_sha() -> Non
 def test_pypi_publish_workflow_checks_out_the_release_tag_before_rebuilding() -> None:
     content = WORKFLOW.read_text(encoding="utf-8")
     for required in (
-        "ref: ${{ github.event.release.tag_name }}",
+        "ref: ${{ env.RELEASE_TAG }}",
         "fetch-depth: 0",
         "persist-credentials: false",
         'python-version: "3.11"',
         "working-directory: python",
+    ):
+        assert required in content
+
+
+def test_pypi_publish_workflow_can_be_dispatched_for_a_tag() -> None:
+    """A release created by another workflow with GITHUB_TOKEN does not trigger
+    this workflow (the anti-recursion rule), so the tag can also be dispatched
+    explicitly; every use reads the tag resolved from the input or the event."""
+
+    content = WORKFLOW.read_text(encoding="utf-8")
+    for required in (
+        "workflow_dispatch:",
+        "release_tag:",
+        "RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}",
+        "RELEASE_TAG: ${{ env.RELEASE_TAG }}",
     ):
         assert required in content
 
