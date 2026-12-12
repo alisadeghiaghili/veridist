@@ -2,7 +2,8 @@
 
 > **Location and artifact note.** This record moved from `docs/evidence/` to
 > `engineering-docs/evidence/` when the design and decision records were
-> restored under `engineering-docs/`. The v1 artifact it once linked to,
+> restored under `engineering-docs/`, and on 2026-12-12 it was consolidated
+> into `engineering-docs/veridist/evidence/`. The v1 artifact it once linked to,
 > `python/evidence/scale-csv-exponential-v1.json`, was superseded by the
 > per-release evidence refreeze (PR #103 and PR #120); the current machine-
 > readable artifacts are the `python/evidence/scale-*-2.2.0-*.json` files.

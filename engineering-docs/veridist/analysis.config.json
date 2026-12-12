@@ -1,0 +1,26 @@
+{
+  "exclude": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/build/**",
+    "**/target/**/*.java",
+    "**/coverage/**",
+    "**/*.d.ts",
+    "**/venv/**",
+    "**/venv-*/**",
+    "**/.venv/**",
+    "**/.venv-uv/**",
+    "**/site-packages/**",
+    "**/__pycache__/**",
+    "**/.pytest_cache/**",
+    "**/.git/**",
+    "**/_archive/**",
+    "**/.pip-tmp/**",
+    "**/pip-build-tracker-*/**",
+    "**/pip-ephem-wheel-cache-*/**",
+    "**/pip-install-*/**",
+    "**/.artifacts-tmp/**",
+    "**/.ruff_cache/**",
+    "**/legacy/**"
+  ]
+}

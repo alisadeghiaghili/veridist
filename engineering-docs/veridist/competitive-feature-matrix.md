@@ -23,11 +23,11 @@ compressed cells, is the publication/export record.
 This is a project-status note, not a competitor claim and not a new
 `supported` CSV cell. Release 2.2.1 has the bounded six-family,
 right-censoring, checkpoint, and out-of-core scale-engine cells listed in
-[KNOWN_LIMITS.md](../python/KNOWN_LIMITS.md) and the project capability
+[KNOWN_LIMITS.md](../../python/KNOWN_LIMITS.md) and the project capability
 matrix. The scale engine refuses censored input and GoF/adequacy rejects
 censored samples; left/interval censoring and truncation are not implemented.
 It does not establish a universal best-fit claim. The complete project matrix
-is [capability-guide.md](../docs/capability-guide.md).
+is [capability-guide.md](../../docs/capability-guide.md).
 
 ## Sweep history
 
