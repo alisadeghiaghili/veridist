@@ -206,6 +206,43 @@ invest in tutorials, the executable examples, and citation infrastructure
 explicitly deferred: it needs product budget and an owner per ADR-0012 wave 7.
 Effort: **S** ongoing.
 
+## Phase 5 — new direction (maintainer, 2026-12-12)
+
+**WP-12. Polars-first data ergonomics.**
+The scale engine already reads Polars frames and plans as a source; this WP
+makes Polars the most ergonomic dataframe path *without* moving the numerical
+core off numpy: native Polars outputs for fit results (survival/quantile
+columns and report tables as `polars.DataFrame`), `scan_*`-first documentation
+paths for large data, and Polars expression helpers where they add value. The
+core stays numpy-only under the ADR-0009 extras model; no kernel rewrites —
+Polars adds no special-function ufuncs, so the kernel performance question
+(issue #132, side track S4) is answered in the statistics layer, not here.
+Exit: docs and tests for the Polars-first paths in EN/FA/DE parity; no new
+scale claims beyond the existing evidence. Effort: **S–M**.
+
+**WP-13. Distributed scale tier via PySpark.**
+Cluster-scale fitting beyond one machine, built on the existing exact-sum
+architecture: a `veridist[spark]` extra whose `SparkSource` computes exact
+sufficient statistics per partition on the executors (map-side) and merges
+them on the driver with the existing exact-merge machinery, so the
+bit-identical contract extends to distributed runs (integer sums are
+order-invariant; Spark's nondeterministic task order cannot change the
+result). The API surface is narrow on purpose: a user-provided `SparkSession`
+or a parquet path, `mapPartitions`-style aggregation, driver-side solve and
+pass orchestration; cluster operations (YARN/K8s, spark-submit, executor
+memory) belong to the user's platform, and Spark-specific failures are typed
+like the existing source failures. **First executable step — the spike:**
+validate that arbitrary-precision integer aggregation travels cleanly through
+PySpark Python workers (pickle/Arrow) and that the driver-side merge is
+bit-identical to the native engine's exact state on `local[*]`; the spike
+result is recorded before the ADR. Then: a distributed-tier ADR extending
+ADR-0005's operation classification with distributability, `SparkSource` with
+the existing source protocol (replayability, typed failures, provenance),
+local-Spark evidence cells on the ladder, and a CI matrix over supported
+pyspark versions. Docs must state that the single-machine engine remains the
+fast, evidence-backed path below cluster scale. Effort: **M** (spike + ADR +
+source + evidence + CI).
+
 ## Sequencing rules
 
 1. Phase 0 first; no public competitive claim before the source-lock tool
@@ -274,8 +311,15 @@ checkpoint classification fix (#136).
 | WP-7 | R7a/b/… | 2.10.0, 2.11.0, … | Legacy migration waves (G7) |
 | WP-8 | R8 | 3.0.0 | Weibull AFT regression (G8) |
 | WP-9 | R9 | 3.1.0 | Mixtures / zero-inflation (G9) |
+| WP-12 | — | 2.5.0 (proposed) | Polars-first data ergonomics — new direction, 2026-12-12 |
+| WP-13 | — | 2.6.0+ (proposed, after the spike and its ADR) | Distributed scale tier via PySpark — new direction, 2026-12-12 |
 
 Sequencing rules 1–6 are unchanged; rule 5's release chain now starts at R0.
+The sequencing of WP-12/WP-13 (the new direction of 2026-12-12) against
+WP-2..WP-9 is a maintainer decision at the 2.4.0 release: the proposal is
+WP-12 immediately after WP-1 (it is cheap and rides the scale-engine work
+while it is fresh) and WP-13 after its spike and ADR, with WP-2..WP-9 shifted
+or run in parallel according to capacity.
 
 ### Immediate execution list (in order)
 
@@ -295,6 +339,12 @@ Sequencing rules 1–6 are unchanged; rule 5's release chain now starts at R0.
    scale engine → bounded-batch censored accumulation → digest identity across
    batch size/partition/executor/resume → censored cells in the evidence
    ladder → `KNOWN_LIMITS` and matrix update in the same change → release R1.
+7. **E7 — new direction (maintainer, 2026-12-12):** WP-12 (Polars-first data
+   ergonomics) and WP-13 (distributed scale tier via PySpark) added as Phase 5.
+   The first executable step is the WP-13 spike: arbitrary-precision integer
+   aggregation through PySpark Python workers, bit-identical to the native
+   engine's exact state. The sequencing of WP-12/WP-13 against WP-2..WP-9 is a
+   maintainer decision at the 2.4.0 release.
 
 ### Side tracks (parallelizable between work packages)
 
