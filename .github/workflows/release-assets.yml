@@ -1,0 +1,143 @@
+name: veridist-release-assets
+
+# Creates the GitHub Release for a tag with the reproducible distributions
+# rebuilt at that exact commit. The build is deterministic (tools/
+# build_reproducible.py, epoch from .zenodo.json), so the uploaded assets are
+# byte-for-byte the ones pypi-publish.yml rebuilds and compares against, and
+# tools/check_release_metadata.py ties the sdist to the sha256 pinned in
+# conda-forge-recipe/meta.yaml before anything is uploaded.
+#
+# The release is created only after a successful v1-ci and mutation run exists
+# for the target commit (the same requirement pypi-publish.yml enforces), so a
+# release never exists without the evidence behind it.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Exact v-prefixed tag to create the release for
+        required: true
+        type: string
+      target_sha:
+        description: Exact full commit SHA the release points at
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-assets:
+    name: veridist / release assets
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: python
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.target_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+      - name: Resolve and bind the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="$GITHUB_REF_NAME"
+            sha="$GITHUB_SHA"
+          else
+            tag="$RELEASE_TAG"
+            sha="$TARGET_SHA"
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release tag must be v<major>.<minor>.<patch>" >&2; exit 1; }
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "target SHA must be a full lowercase Git commit" >&2; exit 1; }
+          test "$(git rev-parse HEAD)" = "$sha" || { echo "checked-out commit differs from the target SHA" >&2; exit 1; }
+          version="${tag#v}"
+          declared="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          test "$version" = "$declared" || { echo "release tag does not match the package version" >&2; exit 1; }
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          echo "RELEASE_SHA=$sha" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Require passing CI and mutation evidence for the target commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for workflow in v1-ci.yml mutation.yml; do
+            count="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" \
+              --commit "$RELEASE_SHA" --status success --json databaseId --jq 'length')"
+            if [[ "$count" -lt 1 ]]; then
+              echo "no successful $workflow run for commit $RELEASE_SHA; the release is not created" >&2
+              exit 1
+            fi
+          done
+      - name: Build the reproducible distributions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install "build>=1.2,<2" "twine>=6,<7" "PyYAML>=6,<7" \
+            "setuptools==84.0.0" "wheel==0.48.0"
+          release_epoch="$(python -c 'import datetime, json; value=json.load(open("../.zenodo.json", encoding="utf-8"))["publication_date"]; print(int(datetime.datetime.fromisoformat(value).replace(tzinfo=datetime.timezone.utc).timestamp()))')"
+          python tools/build_reproducible.py --project . --output dist --epoch "$release_epoch"
+          python -m twine check dist/*
+      - name: Validate the metadata and the artifact payloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tools/check_release_metadata.py --repository-root .. --sdist dist/*.tar.gz
+          python tools/check_release_artifacts.py \
+            --project-root . --release-tag "$RELEASE_TAG" \
+            --artifact dist/*.whl --artifact dist/*.tar.gz
+      - name: Write the release notes from the changelog
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import pathlib
+          import re
+          import tomllib
+
+          version = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          match = re.search(
+              rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+              text,
+              re.MULTILINE | re.DOTALL,
+          )
+          if match is None:
+              raise SystemExit(f"CHANGELOG.md has no section for version {version}")
+          notes = match.group(1).strip() + "\n"
+          pathlib.Path("../release-notes.md").write_text(notes, encoding="utf-8")
+          PY
+      - name: Create the release with the verified assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $RELEASE_TAG already exists; not creating it again" >&2
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$RELEASE_SHA" \
+            --title "veridist $RELEASE_VERSION" \
+            --notes-file ../release-notes.md \
+            dist/*.whl dist/*.tar.gz

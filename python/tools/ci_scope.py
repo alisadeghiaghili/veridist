@@ -20,6 +20,7 @@ _VERIDIST_PATHS = frozenset(
         ".github/workflows/mutation.yml",
         ".github/workflows/scale-evidence.yml",
         ".github/workflows/veridist-release.yml",
+        ".github/workflows/release-assets.yml",
         ".github/workflows/v1-ci.yml",
         ".github/workflows/v1-release-evidence.yml",
         ".github/workflows/pypi-publish.yml",
