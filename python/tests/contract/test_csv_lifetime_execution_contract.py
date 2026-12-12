@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import tempfile
 import unittest
 from collections.abc import Iterator
 from io import BytesIO
@@ -292,6 +293,67 @@ class CsvLifetimeExecutionContracts(unittest.TestCase):
             preflight = fit_exponential_source(adapter)
         assert isinstance(preflight.execution.outcome, FailedOutcome)
         self.assertIs(preflight.execution.outcome.failure.stage, FailureStage.PREFLIGHT)
+
+
+class TrailingBlankRecordExecutionTests(unittest.TestCase):
+    """A trailing blank record is tolerated by contract, not a missing chunk.
+
+    ``KNOWN_LIMITS`` documents that a blank record is tolerated when it is the
+    last thing in the file. The adapter parses it tolerantly, but the terminal
+    record count used to include it, so the finalization delivery check saw a
+    gap no chunk could fill and reported ``MISSING_CHUNK``.
+    """
+
+    def test_a_trailing_blank_record_executes_to_the_same_fit(self) -> None:
+        base = b"time,event_observed\n1,1\n1,0\n"
+        for name, payload in (
+            ("one trailing blank", base + b"\n"),
+            ("two trailing blanks", base + b"\n\n"),
+        ):
+            with self.subTest(case=name):
+                adapter, _ = _adapter(payload)
+                result = fit_exponential_source(adapter)
+                self.assertTrue(result.execution.outcome.complete)
+                self.assertIsNotNone(result.fit)
+                assert result.fit is not None
+                self.assertEqual(result.fit.rate, 0.5)
+                self.assertEqual(result.fit.observation_count, 2)
+                self.assertEqual(result.fit.event_count, 1)
+                self.assertEqual(result.fit.censored_count, 1)
+                self.assertEqual(adapter.terminal_record_count, 2)
+
+    def test_a_file_of_only_blank_records_is_an_empty_sample(self) -> None:
+        for payload in (b"time,event_observed\n\n", b"time,event_observed\n\n\n"):
+            with self.subTest(payload=payload):
+                adapter, _ = _adapter(payload)
+                result = fit_exponential_source(adapter)
+                self.assertTrue(result.execution.outcome.complete)
+                self.assertIsInstance(result.fit, ExponentialFitFailure)
+                assert isinstance(result.fit, ExponentialFitFailure)
+                self.assertIs(result.fit.code, ExponentialFitFailureCode.EMPTY_SAMPLE)
+                self.assertEqual(adapter.terminal_record_count, 0)
+
+    def test_a_blank_record_before_a_data_row_still_fails(self) -> None:
+        adapter, _ = _adapter(b"time,event_observed\n1,1\n\n2,1\n")
+        result = fit_exponential_source(adapter)
+        self.assertFalse(result.execution.outcome.complete)
+        assert isinstance(result.execution.outcome, FailedOutcome)
+        self.assertIs(result.execution.outcome.failure.code, FailureCode.SOURCE_ROW_INVALID)
+
+    def test_fit_exponential_csv_accepts_a_trailing_blank_record(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "lifetimes.csv"
+            path.write_bytes(b"time,event_observed\n1,1\n1,0\n\n")
+            result = fit_exponential_csv(
+                path,
+                schema=SCHEMA,
+                source_id=SOURCE_ID,
+                limits=CsvLifetimeLimits(4096, 4096),
+            )
+        self.assertIsNotNone(result.fit)
+        assert result.fit is not None
+        self.assertEqual(result.fit.rate, 0.5)
+        self.assertEqual(result.fit.observation_count, 2)
 
 
 if __name__ == "__main__":
