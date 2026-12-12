@@ -21,5 +21,6 @@
   "ADR-0020": "Veridist 0.5 release contract and fail-closed publication",
   "ADR-0021": "Exact-state streaming log-likelihood reduction",
   "ADR-0022": "Public stream sources and lease-accounted delivery bounds",
-  "ADR-0023": "Local SQLite checkpoint store"
+  "ADR-0023": "Local SQLite checkpoint store",
+  "ADR-0024": "Data-platform architecture: numpy core, dataframe ergonomics, distributed tier"
 }

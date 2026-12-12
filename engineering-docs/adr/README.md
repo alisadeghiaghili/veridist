@@ -38,6 +38,7 @@ needed.
 | 0021 | Exact-state streaming log-likelihood reduction | Accepted |
 | 0022 | Public stream sources and lease-accounted delivery bounds | Accepted |
 | 0023 | Local SQLite checkpoint store | Accepted |
+| 0024 | Data-platform architecture: numpy core, dataframe ergonomics, distributed tier | Accepted |
 
 ## Dependency notes
 

@@ -25,9 +25,10 @@ not make.
 
 | Path | Purpose |
 | --- | --- |
-| `adr/` | The architecture decision records ADR-0001 to ADR-0023 and their status index. `python/quality/adr-index.json` is the machine-readable id/title index that the coverage gate validates exception references against. |
+| `adr/` | The architecture decision records ADR-0001 to ADR-0024 and their status index. `python/quality/adr-index.json` is the machine-readable id/title index that the coverage gate validates exception references against. |
 | `conventions.md` | Engineering conventions, with the mixed authority stated in its own status header. |
 | `decisions-2026-08-20.md` | The dated register translating direct maintainer decisions into ADR status changes. |
+| `decisions-2026-12-12.md` | The second dated register: the 2.3.0 release plan, the Polars/Spark direction (ADR-0024), the publish gate, and the open decisions it leaves. |
 | `competitive-landscape.md`, `competitive-feature-matrix.md`, `competitive-feature-matrix.csv`, `competitive-evidence-policy.md` | The competitive-coverage strategy, its source-locked feature matrix, and the evidence policy gating competitive claims. |
 | `gap-closure-plan-2026-12.md` | The December 2026 internal gap-closure plan sequencing competitive gaps into evidence-gated work packages. |
 | `evidence/scale-csv-exponential-v1.md` | The historical SCALE-CSV-EXP-01 snapshot. Current machine-readable evidence is under `python/evidence/`. |
