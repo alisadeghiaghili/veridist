@@ -58,6 +58,15 @@ jobs:
           python tools/build_reproducible.py --project . --output dist-b --epoch "$release_epoch"
           cmp dist-a/*.whl dist-b/*.whl
           cmp dist-a/*.tar.gz dist-b/*.tar.gz
+          # CI logs are not reachable from every maintainer machine, so the
+          # built digests are also emitted as check annotations: the conda
+          # recipe pins the sdist sha256, and a recipe mismatch must be
+          # repairable without log access.
+          for artifact in dist-a/*.tar.gz dist-a/*.whl; do
+            name="$(basename "$artifact")"
+            sha256="$(sha256sum "$artifact" | cut -d' ' -f1)"
+            echo "::notice::built $name sha256=$sha256"
+          done
           mkdir dist
           cp dist-a/* dist/
           python -m twine check dist/*
