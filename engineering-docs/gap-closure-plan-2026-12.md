@@ -235,7 +235,12 @@ like the existing source failures. **First executable step — the spike:**
 validate that arbitrary-precision integer aggregation travels cleanly through
 PySpark Python workers (pickle/Arrow) and that the driver-side merge is
 bit-identical to the native engine's exact state on `local[*]`; the spike
-result is recorded before the ADR. Then: a distributed-tier ADR extending
+result is recorded before the ADR. **Spike status: PASSED (2026-12-12)** — on
+pyspark 3.5.10, CPython 3.12, Java 8, `local[2]`, with 200k rows and 66,666
+censored observations the executor→driver exact sums (1102-bit integers) and
+the closed-form censored rate matched the native scale engine bit-identically;
+recorded in the decisions register of 2026-12-12. The distributed-tier ADR is
+unblocked. Then: a distributed-tier ADR extending
 ADR-0005's operation classification with distributability, `SparkSource` with
 the existing source protocol (replayability, typed failures, provenance),
 local-Spark evidence cells on the ladder, and a CI matrix over supported
@@ -384,7 +389,9 @@ or run in parallel according to capacity.
    ergonomics) and WP-13 (distributed scale tier via PySpark) added as Phase 5.
    The first executable step is the WP-13 spike: arbitrary-precision integer
    aggregation through PySpark Python workers, bit-identical to the native
-   engine's exact state. The sequencing of WP-12/WP-13 against WP-2..WP-9 is a
+   engine's exact state. **The spike passed (2026-12-12; result recorded in the
+   decisions register), so the distributed-tier ADR is the next step.** The
+   sequencing of WP-12/WP-13 against WP-2..WP-9 is a
    maintainer decision at the 2.4.0 release.
 
 ### Side tracks (parallelizable between work packages)
