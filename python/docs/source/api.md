@@ -172,7 +172,7 @@ print(round(ppf("gamma", 0.5, shape=2.0, scale=1.0), 6))
 1.678347
 ```
 
-The exponential, Weibull-minimum, and right-Gumbel families use numpy-native kernels. The normal, lognormal, and gamma families evaluate the verified scalar kernels element by element, so they give the same values as a scalar call but are slow on very large arrays. The older form that passes the parameters as a mapping, `cdf("gamma", x, {"shape": 2.0, "scale": 1.0})`, still works but is deprecated and will be removed in 3.0.
+The exponential, Weibull-minimum, and right-Gumbel families use numpy-native kernels for every operation. The normal, lognormal, and gamma families also have numpy-native `cdf`, `sf`, and `ppf` kernels: they run the same verified scalar algorithms in numpy, within 4 ulp of a scalar call, with the normal `cdf` and `sf` bit for bit identical, so array evaluation is fast; their `logpdf` still evaluates the scalar kernel element by element, so it matches a scalar call exactly but is slow on very large arrays. The older form that passes the parameters as a mapping, `cdf("gamma", x, {"shape": 2.0, "scale": 1.0})`, still works but is deprecated and will be removed in 3.0.
 
 ## Build observations from arrays
 

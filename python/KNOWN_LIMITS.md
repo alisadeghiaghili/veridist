@@ -25,10 +25,13 @@ This document defines the 2.4 release boundary for package version `2.4.0`.
   operations. `logpdf`, `cdf`, `sf`, and `ppf` also evaluate numpy arrays,
   broadcasting the point against array-valued parameters; scalar input still
   returns a Python `float`. The exponential, Weibull-minimum, and right-Gumbel
-  families use numpy-native kernels. The normal, lognormal, and gamma families
-  wrap the verified scalar kernels element by element: the results equal the
-  scalar path exactly, but large arrays are slow, because numpy has no `erfc`
-  or incomplete gamma function and Veridist has no scipy runtime dependency.
+  families use numpy-native kernels for every operation. The normal, lognormal,
+  and gamma families have numpy-native `cdf`, `sf`, and `ppf` kernels that run
+  the same verified scalar algorithms in numpy, within 4 ulp of the scalar path
+  (the normal `cdf` and `sf` stay bit for bit identical). Their `logpdf` still
+  wraps the scalar kernel element by element: the results equal the scalar path
+  exactly, but large arrays are slow, because numpy has no incomplete gamma
+  function and Veridist has no scipy runtime dependency.
   Goodness-of-fit tests and model selection are described under `INFERENCE-GOF`.
 - `STREAM-SOURCE`: `IterableDataSource` adapts caller-owned chunk iterables.
   Apart from the CSV adapter, the package bundles no network adapter, and the
