@@ -40,8 +40,9 @@ distribution operations that accept scalars and numpy arrays, and exact-state
 streaming log-likelihood reducers with and without right censoring. These
 operations provide neither goodness-of-fit tests nor model ranking; refit Monte
 Carlo goodness-of-fit tests and adequacy-gated model selection for finite
-uncensored samples are provided separately by `veridist.inference`, described
-in the API guide.
+samples — including right-censored lifetime observations for the lifetime
+families — are provided separately by `veridist.inference`, described in the
+API guide.
 
 ## Generic stream sources and delivery leases
 
