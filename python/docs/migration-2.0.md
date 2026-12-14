@@ -56,11 +56,10 @@ cdf("weibull_min", np.array([100.0, 200.0]), shape=1.5, scale=500.0)
 The exponential, Weibull-minimum and right-Gumbel families use numpy-native
 kernels for every operation. The normal, lognormal and gamma families have
 numpy-native `cdf`, `sf` and `ppf` kernels that run the same verified scalar
-algorithms in numpy, within 4 ulp of a scalar call (the normal `cdf` and `sf`
-stay bit for bit identical); their `logpdf` still evaluates the scalar kernel
-element by element, so it matches a scalar call exactly but is slow on very
-large arrays (numpy has no incomplete gamma function and scipy is not a
-runtime dependency).
+algorithms and call the same C math functions, so they match a scalar call bit
+for bit; their `logpdf` still evaluates the scalar kernel element by element,
+so it matches a scalar call exactly but is slow on very large arrays (numpy
+has no incomplete gamma function and scipy is not a runtime dependency).
 
 `lifetimes_from_arrays(time, event)` and `values_from_arrays(value, event)` build
 the observation tuples the fits take from two equal-length columns.

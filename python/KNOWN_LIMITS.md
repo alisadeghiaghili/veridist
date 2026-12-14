@@ -27,8 +27,8 @@ This document defines the 2.4 release boundary for package version `2.4.0`.
   returns a Python `float`. The exponential, Weibull-minimum, and right-Gumbel
   families use numpy-native kernels for every operation. The normal, lognormal,
   and gamma families have numpy-native `cdf`, `sf`, and `ppf` kernels that run
-  the same verified scalar algorithms in numpy, within 4 ulp of the scalar path
-  (the normal `cdf` and `sf` stay bit for bit identical). Their `logpdf` still
+  the same verified scalar algorithms and call the same C math functions, so
+  their array results match the scalar path bit for bit. Their `logpdf` still
   wraps the scalar kernel element by element: the results equal the scalar path
   exactly, but large arrays are slow, because numpy has no incomplete gamma
   function and Veridist has no scipy runtime dependency.

@@ -57,7 +57,7 @@ Every successful fit can also report the uncertainty of its estimate with `resul
 
 ## What can I calculate besides fitting?
 
-All six families (Exponential, Normal, Gamma, Weibull-minimum, Lognormal, and right-Gumbel) support log-density (`logpdf`), CDF, survival, quantile (`ppf`), and caller-owned random sampling through one calling form, on scalars and on numpy arrays. Arrays are broadcast; `cdf`, `sf`, and `ppf` use numpy-native kernels for all six families, while `logpdf` for the normal, lognormal, and gamma families still evaluates element by element and is slow on very large arrays. Right-censored likelihood terms can be reduced chunk by chunk with `reduce_lifetime_log_likelihood_chunks` and `reduce_value_log_likelihood_chunks`.
+All six families (Exponential, Normal, Gamma, Weibull-minimum, Lognormal, and right-Gumbel) support log-density (`logpdf`), CDF, survival, quantile (`ppf`), and caller-owned random sampling through one calling form, on scalars and on numpy arrays. Arrays are broadcast; `cdf`, `sf`, and `ppf` use numpy-native kernels for all six families and match scalar calls bit for bit, while `logpdf` for the normal, lognormal, and gamma families still evaluates element by element and is slow on very large arrays. Right-censored likelihood terms can be reduced chunk by chunk with `reduce_lifetime_log_likelihood_chunks` and `reduce_value_log_likelihood_chunks`.
 
 ## What if the input is large or a run is interrupted?
 
