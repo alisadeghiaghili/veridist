@@ -6,7 +6,7 @@ Dieses Dokument definiert die Release-Grenze 2.4 für Paketversion `2.4.0`.
 
 - Teams für Zuverlässigkeit, Gesundheit, Kredit, Versicherung, digitale Produkte und Betrieb können ein klar definiertes Time-to-Event-Ergebnis modellieren, wenn die dokumentierten Annahmen gelten. Die aktuellen Modelle passen dieses Ergebnis nicht an Kunden-, Patienten-, Maschinen- oder Umweltmerkmale an.
 - Betrugs- und Cybersicherheitsteams können unterstützte skalare Verteilungsberechnungen verwenden, um unter einem bereits festgelegten Referenzmodell ein Signal zu erzeugen. Veridist trainiert keinen Klassifikator, wählt keine Alarmschwelle, verarbeitet keine Feedback-Labels und stellt keinen Adapter für produktive Ereignisströme bereit.
-- Teams aus Finanzen, Versicherung, Fertigung und Lieferketten können jede der sechs registrierten Familien an ihre Beobachtungen anpassen. Eine Familie muss weiterhin separat begründet werden: Anpassung und Unsicherheitsangabe ordnen keine Familien, und Anpassungsgütetests sowie angemessenheitsgesteuerte Modellauswahl decken nur endliche, unzensierte Stichproben ab (`INFERENCE-GOF`).
+- Teams aus Finanzen, Versicherung, Fertigung und Lieferketten können jede der sechs registrierten Familien an ihre Beobachtungen anpassen. Eine Familie muss weiterhin separat begründet werden: Anpassung und Unsicherheitsangabe ordnen keine Familien, und Anpassungsgütetests sowie angemessenheitsgesteuerte Modellauswahl decken endliche Stichproben ab, einschließlich rechtszensierter Lebensdauer-Beobachtungen für die Lebensdauerfamilien (`INFERENCE-GOF`).
 - In jedem Bereich benötigt die Modellausgabe weiterhin fachliche Validierung, angemessene Stichproben, eine Analyse der Entscheidungskosten und alle erforderlichen rechtlichen, klinischen, sicherheitsbezogenen oder regulatorischen Prüfungen.
 
 - `FIT-CSV-EXP`: Der strikte CSV-Pfad passt nur ein Exponentialmodell mit
@@ -55,12 +55,25 @@ Dieses Dokument definiert die Release-Grenze 2.4 für Paketversion `2.4.0`.
 - `INFERENCE-GOF`: Der Refit-Monte-Carlo-Anpassungsgütetest mit KS/AD/CvM
   (`refit_monte_carlo_gof`) und die angemessenheitsgesteuerte Auswahl zwischen
   Familien (`assess_families`) decken alle sechs registrierten Familien ab, für
-  endliche, exakt beobachtete Stichproben im Arbeitsspeicher: streng positive
+  endliche Stichproben im Arbeitsspeicher: streng positive
   Werte für die Lebensdauerfamilien, beliebige reelle Werte für die Normal-
   und die Rechts-Gumbel-Familie und mindestens drei Beobachtungen für jede
-  Familie außer der Exponentialfamilie, die eine benötigt. Zensierte
-  Beobachtungen werden mit `TypeError` abgelehnt; Anpassungsgütetests für
-  zensierte Daten gibt es nicht. Lässt sich die beobachtete Stichprobe nicht
+  Familie außer der Exponentialfamilie, die eine benötigt. Die
+  Lebensdauerfamilien akzeptieren zudem die typisierten exakt und
+  rechtszensierten Lebensdauer-Beobachtungen; eine Stichprobe mit einer
+  rechtszensierten Beobachtung läuft über die zensierte Zelle: Jeder
+  Wiederholungsdurchlauf zieht die Lebenszeiten aus dem angepassten Modell,
+  erzeugt den zensierten Null aus dem Design neu (zensierte Positionen
+  zensieren bei ihrer beobachteten Designzeit; exakte Positionen bleiben
+  unter der Designgrenze – der späteren beobachteten Zensierzeit – exakt und
+  zensieren darüber), passt die zensierte Maximum-Likelihood neu an und
+  vergleicht Kaplan-Meier-Diskrepanz-Statistiken; das Ergebnis nennt seinen
+  Kalibrierungspfad `refit_monte_carlo_censored`. Linkszensierte und
+  intervallzensierte Beobachtungen, Abschneidefenster sowie zensierte
+  Beobachtungen für die Normal- und die Rechts-Gumbel-Familie werden weiterhin
+  mit `TypeError` abgelehnt, und `bootstrap_interval` nimmt weiterhin nur
+  exakt beobachtete Daten an.
+  Lässt sich die beobachtete Stichprobe nicht
   anpassen, benennt `GofFitError` den Fehlercode, und es wird kein p-Wert
   berechnet; eine Wiederholung, deren Neuanpassung scheitert, wird in
   `failed_replicates` gezählt und nicht erneut versucht. Ein p-Wert ist eine
@@ -74,9 +87,11 @@ Dieses Dokument definiert die Release-Grenze 2.4 für Paketversion `2.4.0`.
   Angemessenheitsprüfung bedeutet nur, dass eine Familie nicht verworfen
   wurde, nicht dass sie das wahre Modell ist, und das AIC ordnet nur die
   verglichenen Familien. Der Kalibrierungsnachweis ist eine Simulation mit
-  festem Seed auf einem deklarierten Gitter (Stichprobenumfänge 30 und 100, für
-  jede nicht exponentielle Familie ein oder zwei Parameterwerte, nominelles
-  Niveau 0,10); außerhalb davon wird nichts behauptet. Eine
+  festem Seed auf einem deklarierten Gitter (unzensiert: Stichprobenumfänge 30
+  und 100, für jede nicht exponentielle Familie ein oder zwei Parameterwerte,
+  nominelles Niveau 0,10; zensiert: dieselben Familien mit administrativer
+  Zensierung am 70. Perzentil der Familie, dazu Leistungs-Zellen bei den
+  Umfängen 100 und 150); außerhalb davon wird nichts behauptet. Eine
   Bootstrap-Auswahlstabilität gibt es nicht.
 - `FIT-UNCERTAINTY`: Jeder erfolgreiche Fit liefert `result.uncertainty()`: die
   Kovarianz und die Standardfehler aus der beobachteten Information an der

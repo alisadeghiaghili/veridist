@@ -6,6 +6,27 @@ Veridist release record.
 
 ## [Unreleased]
 
+### Added
+
+- Right-censored goodness-of-fit testing: `refit_monte_carlo_gof` and
+  `assess_families` accept the typed exact and right-censored lifetime
+  observations for the four lifetime families (exponential, weibull_min,
+  lognormal, gamma), mixed freely with plain reals. A sample holding any
+  right-censored observation runs the censored cell: every replicate regenerates
+  the censored null from the design (censored positions censor at their observed
+  design times; exact positions stay exact below the design bound — the latest
+  observed censoring time — and censor at it above), refits the censored maximum
+  likelihood, and compares Kaplan-Meier discrepancy statistics; the result names
+  its calibration path `refit_monte_carlo_censored`. `assess_families` gives the
+  value families a `CENSORED_NOT_SUPPORTED` row for a censored sample and
+  refuses an explicitly requested value family with `TypeError`. Left- and
+  interval-censored observations, truncation windows, and censored observations
+  for `normal`/`gumbel_right` remain refused with `TypeError`, and
+  `bootstrap_interval` stays exact-only. Seeded calibration on a declared grid
+  (administrative censoring at the family's 70th percentile, sizes 30 and 100,
+  plus power cells at 100 and 150) ships with the suite
+  (`tests/statistical/test_censored_gof_calibration.py`).
+
 ### Changed
 
 - Array `cdf`, `sf`, and `ppf` for the normal, lognormal, and gamma families

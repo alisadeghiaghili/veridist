@@ -144,6 +144,19 @@ includes censored settings. Dependencies: ADR-0007, ADR-0006 gates. Exit:
 seeded calibration report covering censored replicates; typed failures kept
 for unfit replicates. Effort: **L**. Wave 2.
 
+*Status (2026-12-14):* implemented on `br_feat-censored-gof`. One deviation
+from the wording above, forced by the calibration evidence: the censored null
+is **regenerated from the design** rather than freezing the observed pattern —
+freezing the pattern draws exact replicates unrestricted while the observed
+exact values are design-restricted, and the power check rejected that null
+(inflated p-values even for strong misfits). Censored positions still censor at
+their observed design times; exact positions stay exact below the design bound
+and censor at it above. Size calibration passes on the declared grid (sizes 30
+and 100, administrative censoring at the family's 70th percentile, KS and AD,
+alpha 0.10 within 3.5 binomial SE); the power cells (Weibull-shape-3 as
+Exponential at n=100, Lognormal as Exponential at n=150, KS, 99 replicates)
+reject all eight datasets. Target release 2.5.0.
+
 ## Phase 2 — statistical core depth
 
 **WP-3. Left/interval censoring and truncation semantics.**
