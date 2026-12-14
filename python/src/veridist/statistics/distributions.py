@@ -14,8 +14,11 @@ the point and for every parameter, broadcast against each other.  With only
 scalar operands (Python or numpy real scalars, or 0-d arrays) the result is a
 Python ``float``; otherwise it is a ``float64`` ndarray of the broadcast shape.
 The exponential, Weibull and right-Gumbel families are evaluated by numpy-native
-kernels; the normal, lognormal and gamma families wrap the verified scalar kernels
-element by element, so they match the scalar result exactly but are not fast.
+kernels for every operation.  The normal, lognormal and gamma families have
+numpy-native ``cdf``, ``sf`` and ``ppf`` kernels (ADR-0025) that mirror the
+verified scalar algorithms within the native-family ulp budget of the scalar
+result; their ``logpdf`` still wraps the scalar kernel element by element, so
+it matches the scalar result exactly but is not fast.
 
 The earlier forms that passed the parameters as a mapping
 (``cdf(family, x, {"rate": 1.0})`` and
@@ -497,6 +500,40 @@ def _gumbel_right_sf(point: float, parameter: _Parameters) -> float:
     return -expm1(-_exp_or_inf(-(point - parameter["location"]) / parameter["scale"]))
 
 
+#: Acklam's inverse-normal rational-approximation coefficients (central branch,
+#: lower tail, upper tail).  The vectorized normal quantile kernel in
+#: ``_vectorized`` mirrors them; a unit test pins the two copies equal.
+_ACKLAM_A: Final[tuple[float, ...]] = (
+    -39.69683028665376,
+    220.9460984245205,
+    -275.9285104469687,
+    138.357751867269,
+    -30.66479806614716,
+    2.506628277459239,
+)
+_ACKLAM_B: Final[tuple[float, ...]] = (
+    -54.47609879822406,
+    161.5858368580409,
+    -155.6989798598866,
+    66.80131188771972,
+    -13.28068155288572,
+)
+_ACKLAM_C: Final[tuple[float, ...]] = (
+    -0.007784894002430293,
+    -0.3223964580411365,
+    -2.400758277161838,
+    -2.549732539343734,
+    4.374664141464968,
+    2.938163982698783,
+)
+_ACKLAM_D: Final[tuple[float, ...]] = (
+    0.007784695709041462,
+    0.3224671290700398,
+    2.445134137142996,
+    3.754408661907416,
+)
+
+
 def _normal_ppf(probability: float) -> float:
     """Acklam's rational inverse-normal approximation, refined by Newton steps.
 
@@ -507,30 +544,10 @@ def _normal_ppf(probability: float) -> float:
 
     lower = 0.02425
     upper = 1.0 - lower
-    a = (
-        -39.69683028665376,
-        220.9460984245205,
-        -275.9285104469687,
-        138.357751867269,
-        -30.66479806614716,
-        2.506628277459239,
-    )
-    b = (
-        -54.47609879822406,
-        161.5858368580409,
-        -155.6989798598866,
-        66.80131188771972,
-        -13.28068155288572,
-    )
-    c = (
-        -0.007784894002430293,
-        -0.3223964580411365,
-        -2.400758277161838,
-        -2.549732539343734,
-        4.374664141464968,
-        2.938163982698783,
-    )
-    d = (0.007784695709041462, 0.3224671290700398, 2.445134137142996, 3.754408661907416)
+    a = _ACKLAM_A
+    b = _ACKLAM_B
+    c = _ACKLAM_C
+    d = _ACKLAM_D
     if probability < lower:
         q = sqrt(-2.0 * log(probability))
         numerator = (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5])
@@ -790,8 +807,11 @@ def _array_table(
     """Use the numpy-native kernel where there is one, else wrap the scalar kernel.
 
     The exponential, Weibull and right-Gumbel families have numpy-native array
-    kernels; the normal, lognormal and gamma families wrap their scalar kernels
-    element by element, matching them exactly but not fast.
+    kernels for every operation.  Under ADR-0025 (issue #132) the normal,
+    lognormal and gamma families have native ``cdf``/``sf``/``ppf`` kernels
+    within the native-family ulp budget of the scalar reference; their
+    ``logpdf`` still wraps the scalar kernel element by element, matching it
+    exactly but not fast.
 
     :returns: a read-only mapping from family to array kernel.
     """

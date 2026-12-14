@@ -23,6 +23,7 @@ from __future__ import annotations
 import unittest
 from collections.abc import Mapping
 from typing import Any
+from unittest import mock
 
 import numpy as np
 
@@ -255,6 +256,51 @@ class NativeTableShapeTests(unittest.TestCase):
         for table in (vec.NATIVE_CDF, vec.NATIVE_SF, vec.NATIVE_PPF):
             self.assertTrue(moved <= set(table))
         self.assertFalse(moved & set(vec.NATIVE_LOGPDF))
+
+
+class ConvergenceBudgetTests(unittest.TestCase):
+    """The budget-exhaustion raises mirror the scalar kernels' own messages.
+
+    With the production budgets the expansions converge for every valid input,
+    so the tests shrink the iteration budget by patch and pin that the array
+    kernel raises exactly what the scalar kernel raises on the same input.
+    """
+
+    def test_the_series_budget_exhaustion_raises_the_scalar_message(self) -> None:
+        # ``value = 2.0 < shape + 1 = 3.5`` takes the series branch and needs
+        # more than two iterations to converge.
+        point = np.array([2.0])
+        parameters = {"shape": 2.5, "scale": 1.0}
+        with mock.patch.object(vec, "_GAMMA_MAXIT", 2):
+            with self.assertRaises(ArithmeticError) as array_raised:
+                cdf("gamma", point, **parameters)
+        with mock.patch.object(distributions, "_GAMMA_MAXIT", 2):
+            with self.assertRaises(ArithmeticError) as scalar_raised:
+                cdf("gamma", 2.0, **parameters)
+        self.assertEqual(str(array_raised.exception), str(scalar_raised.exception))
+        self.assertEqual(str(array_raised.exception), "gamma series expansion failed to converge")
+
+    def test_the_continued_fraction_budget_exhaustion_raises_the_scalar_message(self) -> None:
+        # ``value = 10.0 >= shape + 1 = 1.5`` takes the continued-fraction branch.
+        point = np.array([10.0])
+        parameters = {"shape": 0.5, "scale": 1.0}
+        with mock.patch.object(vec, "_GAMMA_MAXIT", 2):
+            with self.assertRaises(ArithmeticError) as array_raised:
+                sf("gamma", point, **parameters)
+        with mock.patch.object(distributions, "_GAMMA_MAXIT", 2):
+            with self.assertRaises(ArithmeticError) as scalar_raised:
+                sf("gamma", 10.0, **parameters)
+        self.assertEqual(str(array_raised.exception), str(scalar_raised.exception))
+        self.assertEqual(
+            str(array_raised.exception), "gamma continued fraction failed to converge"
+        )
+
+    def test_the_bracket_budget_exhaustion_raises_the_scalar_message(self) -> None:
+        point = np.array([0.5])
+        with mock.patch.object(vec, "_BRACKET_MAXIT", 0):
+            with self.assertRaises(ArithmeticError) as raised:
+                ppf("gamma", point, shape=2.0, scale=1.0)
+        self.assertEqual(str(raised.exception), "unable to bracket distribution quantile")
 
 
 if __name__ == "__main__":
