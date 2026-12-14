@@ -170,7 +170,7 @@
     "src/veridist/statistics/_logmath.py": {"statements": 18, "branches": 0},
     "src/veridist/statistics/_logprob.py": {"statements": 280, "branches": 20},
     "src/veridist/statistics/_special.py": {"statements": 35, "branches": 8},
-    "src/veridist/statistics/_vectorized.py": {"statements": 347, "branches": 58},
+    "src/veridist/statistics/_vectorized.py": {"statements": 355, "branches": 58},
     "src/veridist/statistics/distributions.py": {"statements": 373, "branches": 114},
     "src/veridist/statistics/exponential.py": {"statements": 119, "branches": 52},
     "src/veridist/statistics/lifetime_log_likelihood.py": {"statements": 161, "branches": 56},
