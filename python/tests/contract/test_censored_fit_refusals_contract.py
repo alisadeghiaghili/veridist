@@ -6,8 +6,10 @@ with a truncation window, with the typed ``DATA_KIND_FIT_UNAVAILABLE`` and the r
 supported until fitting for this data kind is available", instead of ignoring the censoring or
 the window.  The ``censoring=`` and ``truncation=`` keywords keep their exception types and
 codes and say, in their message, to declare censoring and truncation with the typed observations
-or the column constructors (CENS-PROV-01).  Goodness of fit and the scale engine do not take
-observation objects at all.
+or the column constructors (CENS-PROV-01).  The scale engine takes no observation
+objects at all; goodness of fit takes exact and right-censored lifetime
+observations for the four lifetime families and refuses every other observation
+kind loudly (test_censored_gof_contract.py pins that acceptance).
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ from veridist import (
     scale,
 )
 from veridist.engine.errors import CapabilityCode
-from veridist.inference import assess_families, refit_monte_carlo_gof
+from veridist.inference import GofStatistic, assess_families, refit_monte_carlo_gof
 from veridist.statistics.exponential import ExponentialReductionState, reduce_exponential_chunks
 
 UNAVAILABLE = (
@@ -129,20 +131,23 @@ class FitRefusalTests(unittest.TestCase):
         self.assertEqual(fit_exponential(data).observation_count, 3)
         self.assertTrue(fit_weibull(data + [ExactLifetime(4.0)]).converged)
 
-    def test_goodness_of_fit_and_the_scale_engine_do_not_take_observation_objects(self) -> None:
+    def test_goodness_of_fit_refuses_left_censoring_and_the_scale_engine_refuses_everything(
+        self,
+    ) -> None:
         rng = np.random.default_rng(1)
         rows = [LeftCensoredLifetime(2.0), ExactLifetime(3.0), ExactLifetime(4.0)]
         with self.assertRaises(TypeError) as captured:
             assess_families(observations=rows, replicates=5, rng=rng)
-        self.assertIn("observations must be plain real numbers", str(captured.exception))
-        with self.assertRaises(TypeError):
+        self.assertIn("not supported", str(captured.exception))
+        with self.assertRaises(TypeError) as captured:
             refit_monte_carlo_gof(
                 observations=rows,
                 family="weibull_min",
-                statistics=frozenset(),
+                statistics=frozenset({GofStatistic.KS}),
                 replicates=5,
                 rng=rng,
             )
+        self.assertIn("not supported", str(captured.exception))
         with self.assertRaises(TypeError):
             scale.fit(tuple(rows), "weibull_min")
 
