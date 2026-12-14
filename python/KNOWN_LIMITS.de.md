@@ -26,12 +26,15 @@ Dieses Dokument definiert die Release-Grenze 2.4 für Paketversion `2.4.0`.
   Quantil- und Sampling-Operationen. `logpdf`, `cdf`, `sf` und `ppf` werten
   auch numpy-Arrays aus und führen Broadcasting zwischen dem Punkt und
   arraywertigen Parametern durch; skalare Eingaben liefern weiterhin einen
-  Python-`float`. Exponential, Weibull-Minimum und Rechts-Gumbel nutzen
-  numpy-native Kerne. Normal, Lognormal und Gamma rufen die verifizierten
-  skalaren Kerne Element für Element auf: Die Ergebnisse sind mit dem
-  skalaren Pfad identisch, aber bei großen Arrays langsam, weil numpy weder
-  `erfc` noch die unvollständige Gammafunktion kennt und Veridist scipy nicht
-  als Laufzeitabhängigkeit hat. Anpassungsgütetests und Modellauswahl werden unter `INFERENCE-GOF` beschrieben.
+  Python-`float`. Exponential, Weibull-Minimum und Rechts-Gumbel nutzen für
+  alle Operationen numpy-native Kerne. Normal, Lognormal und Gamma haben
+  numpy-native `cdf`-, `sf`- und `ppf`-Kerne, die dieselben verifizierten
+  skalaren Algorithmen in numpy ausführen und dieselben C-Mathematikfunktionen
+  aufrufen; ihre Array-Ergebnisse stimmen daher bitgenau mit dem skalaren Pfad
+  überein. Ihr `logpdf` ruft den skalaren Kern weiterhin Element für Element
+  auf: Die Ergebnisse sind mit dem skalaren Pfad identisch, aber bei großen
+  Arrays langsam, weil numpy die unvollständige Gammafunktion nicht kennt und
+  Veridist scipy nicht als Laufzeitabhängigkeit hat. Anpassungsgütetests und Modellauswahl werden unter `INFERENCE-GOF` beschrieben.
 - `STREAM-SOURCE`: `IterableDataSource` adaptiert Chunk-Iterables des Aufrufers.
   Abgesehen vom CSV-Adapter enthält das Paket keinen Netzwerkadapter; die
   Quellen von `veridist.scale` stehen unter `SCALE-ENGINE`. Dauerhafte

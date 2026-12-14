@@ -57,7 +57,7 @@ Jede erfolgreiche Anpassung kann außerdem die Unsicherheit ihrer Schätzung mit
 
 ## Was kann ich außer dem Fit berechnen?
 
-Alle sechs Familien (Exponential, Normal, Gamma, Weibull-Minimum, Lognormal und Rechts-Gumbel) unterstützen Log-Dichte (`logpdf`), CDF, Überlebensfunktion, Quantile (`ppf`) und vom Aufrufer gesteuerte Zufallsstichproben über eine einheitliche Aufrufform, auf Skalaren und numpy-Arrays. Arrays werden gebroadcastet; Normal, Lognormal und Gamma werten Element für Element aus und sind daher bei sehr großen Arrays langsam. Rechtszensierte Likelihood-Terme lassen sich blockweise mit `reduce_lifetime_log_likelihood_chunks` und `reduce_value_log_likelihood_chunks` reduzieren.
+Alle sechs Familien (Exponential, Normal, Gamma, Weibull-Minimum, Lognormal und Rechts-Gumbel) unterstützen Log-Dichte (`logpdf`), CDF, Überlebensfunktion, Quantile (`ppf`) und vom Aufrufer gesteuerte Zufallsstichproben über eine einheitliche Aufrufform, auf Skalaren und numpy-Arrays. Arrays werden gebroadcastet; `cdf`, `sf` und `ppf` nutzen für alle sechs Familien numpy-native Kerne und stimmen bitgenau mit skalaren Aufrufen überein, während `logpdf` von Normal, Lognormal und Gamma weiterhin Element für Element auswertet und bei sehr großen Arrays langsam ist. Rechtszensierte Likelihood-Terme lassen sich blockweise mit `reduce_lifetime_log_likelihood_chunks` und `reduce_value_log_likelihood_chunks` reduzieren.
 
 ## Was geschieht bei großen Daten oder einer Unterbrechung?
 

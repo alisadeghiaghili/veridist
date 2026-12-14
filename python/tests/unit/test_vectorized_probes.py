@@ -76,11 +76,17 @@ class SupportMaskProbeTests(unittest.TestCase):
 
 
 class KernelTableProbeTests(unittest.TestCase):
-    def test_exactly_three_families_have_native_kernels_for_every_operation(self) -> None:
-        native = {FamilyId.EXPONENTIAL, FamilyId.WEIBULL_MIN, FamilyId.GUMBEL_RIGHT}
-        self.assertEqual(set(vec.NATIVE_FAMILIES), native)
-        for table in (vec.NATIVE_LOGPDF, vec.NATIVE_CDF, vec.NATIVE_SF, vec.NATIVE_PPF):
-            self.assertEqual(set(table), native)
+    def test_native_kernels_cover_cdf_sf_ppf_for_every_family_and_logpdf_for_three(
+        self,
+    ) -> None:
+        # ADR-0025 (issue #132): cdf, sf and ppf have numpy-native kernels for
+        # every family; logpdf stays native only for the closed-form families.
+        closed_form = {FamilyId.EXPONENTIAL, FamilyId.WEIBULL_MIN, FamilyId.GUMBEL_RIGHT}
+        every = set(FamilyId)
+        self.assertEqual(set(vec.NATIVE_LOGPDF), closed_form)
+        for table in (vec.NATIVE_CDF, vec.NATIVE_SF, vec.NATIVE_PPF):
+            self.assertEqual(set(table), every)
+        self.assertEqual(set(vec.NATIVE_FAMILIES), every)
 
     def test_array_tables_cover_every_family_and_operation(self) -> None:
         tables = distributions._ARRAY

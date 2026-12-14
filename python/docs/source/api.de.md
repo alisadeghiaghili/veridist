@@ -172,7 +172,7 @@ print(round(ppf("gamma", 0.5, shape=2.0, scale=1.0), 6))
 1.678347
 ```
 
-Die Familien Exponential, Weibull-Minimum und Rechts-Gumbel verwenden numpy-native Kerne. Die Familien Normal, Lognormal und Gamma werten die verifizierten Skalarkerne Element für Element aus; sie liefern dieselben Werte wie ein skalarer Aufruf, sind aber auf sehr großen Arrays langsam. Die ältere Form, die die Parameter als Zuordnung übergibt, `cdf("gamma", x, {"shape": 2.0, "scale": 1.0})`, funktioniert weiterhin, ist aber veraltet und wird in 3.0 entfernt.
+Die Familien Exponential, Weibull-Minimum und Rechts-Gumbel verwenden für alle Operationen numpy-native Kerne. Die Familien Normal, Lognormal und Gamma haben ebenfalls numpy-native `cdf`-, `sf`- und `ppf`-Kerne: Sie führen dieselben verifizierten skalaren Algorithmen aus und rufen dieselben C-Mathematikfunktionen auf, ihre Array-Ergebnisse stimmen daher bitgenau mit einem skalaren Aufruf überein. Ihr `logpdf` wertet weiterhin den skalaren Kern Element für Element aus und liefert dieselben Werte wie ein skalarer Aufruf, ist aber auf sehr großen Arrays langsam. Die ältere Form, die die Parameter als Zuordnung übergibt, `cdf("gamma", x, {"shape": 2.0, "scale": 1.0})`, funktioniert weiterhin, ist aber veraltet und wird in 3.0 entfernt.
 
 ## Beobachtungen aus Arrays erzeugen
 
