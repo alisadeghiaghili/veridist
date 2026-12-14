@@ -8,9 +8,13 @@ library's ``exp``/``log``/``pow`` may differ in the last bit between platforms.
 The design target is 2 ulp; the tolerance used here leaves headroom for those
 differences and is applied on a domain that keeps the outer function well
 conditioned (a tail where ``exp(-exp(-z))`` amplifies a last-bit difference of
-the inner ``exp`` is not a property of the implementation).  ``logpdf`` for the
-normal, lognormal and gamma families still wraps the verified scalar kernels,
-so their array results must remain *identical* to the scalar results.
+the inner ``exp`` is not a property of the implementation).  The ADR-0025
+kernels call the scalar kernels' own C math functions, so their results are in
+practice bit for bit identical and the ulp comparison is conservative headroom
+for them; the unit parity suite pins their exactness on wide deterministic
+grids.  ``logpdf`` for the normal, lognormal and gamma families still wraps
+the verified scalar kernels, so their array results must remain *identical* to
+the scalar results.
 """
 
 from __future__ import annotations

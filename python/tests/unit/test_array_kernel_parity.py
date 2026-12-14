@@ -1,21 +1,21 @@
-"""The ADR-0025 array kernels reproduce the scalar reference within their class.
+"""The ADR-0025 array kernels reproduce the scalar reference bit for bit.
 
 Issue #132 moved the ``cdf``/``sf``/``ppf`` array kernels of the normal,
 lognormal and gamma families to numpy-native evaluation (ADR-0025).  The scalar
-paths are untouched and remain the reference.  The equivalence class of each
-array result is pinned here on deterministic wide grids:
+paths are untouched and remain the reference.  The kernels call the scalar
+kernels' own C math functions (``erfc``, ``lgamma``, ``log``, ``exp``,
+``log1p``), mapped element by element, so every array result is bit for bit
+the scalar kernel's value on every platform; the wide grids here pin that on
+every branch the kernels take: the gamma series and continued-fraction
+regimes, the large-shape (``>= 512``) scalar-fallback regime, the quantile
+zero result, both bisection complement branches, the Acklam branch
+boundaries, the support saturation, empty and broadcast shapes.
 
-* normal ``cdf``/``sf`` stay **bit for bit** identical — ``erfc`` has no numpy
-  ufunc and stays mapped to ``math.erfc``, and the surrounding arithmetic is
-  exactly rounded IEEE 754;
-* every other moved result is within the native-family budget of 4 ulp of the
-  element-wise scalar reference (numpy's ``exp``/``log``/``log1p`` may differ
-  from the C library's in the last bit between platforms).
-
-The grids cover both sides of every branch the kernels take: the gamma series
-and continued-fraction regimes, the large-shape (``>= 512``) scalar-fallback
-regime, the quantile zero result, both bisection complement branches, the
-Acklam branch boundaries, the support saturation, empty and broadcast shapes.
+The first Linux CI run of this branch caught the reason for the strictness:
+numpy ufuncs may differ from the C library's in the last bit between
+platforms, and the gamma quantile's bisection comparisons amplify a
+last-bit CDF difference into a several-ulp quantile shift.  Mapped C
+functions remove the class of difference by construction; these tests pin it.
 """
 
 from __future__ import annotations
@@ -31,9 +31,6 @@ from veridist.families.registry import FamilyId, Operation
 from veridist.statistics import _vectorized as vec
 from veridist.statistics import distributions
 from veridist.statistics.distributions import cdf, ppf, sf
-
-#: The native-family ulp budget, identical to the property test's.
-ULP_BUDGET = 4.0
 
 #: Shapes whose regularized-gamma evaluation exercises both regimes of the
 #: scalar reference (series below ``shape + 1``, continued fraction above) and
@@ -79,25 +76,10 @@ def _scalar_reference(
     return out
 
 
-def _ulp_distance(got: np.ndarray, want: np.ndarray) -> np.ndarray:
-    """Distance in last-place units of the larger magnitude; equal values give 0."""
+def _assert_bit_identical(case: unittest.TestCase, got: np.ndarray, want: np.ndarray) -> None:
+    """Assert one array result equals the scalar reference bit for bit."""
 
-    scale = np.spacing(np.maximum(np.abs(got), np.abs(want)))
-    with np.errstate(invalid="ignore"):
-        distance = np.abs(got - want) / np.where(scale == 0.0, np.spacing(0.0), scale)
-    return np.where(got == want, 0.0, distance)
-
-
-def _assert_within_budget(
-    case: unittest.TestCase, got: np.ndarray, want: np.ndarray, *, exact: bool = False
-) -> None:
-    """Assert the ADR-0025 equivalence class of one array result against its reference."""
-
-    if exact:
-        np.testing.assert_array_equal(got, want)
-        return
-    worst = float(np.max(_ulp_distance(got, want), initial=0.0))
-    case.assertLessEqual(worst, ULP_BUDGET, f"worst ulp distance {worst}")
+    np.testing.assert_array_equal(got, want)
 
 
 class KernelConstantParityTests(unittest.TestCase):
@@ -139,8 +121,8 @@ class GammaCdfSfParityTests(unittest.TestCase):
                     "sf", FamilyId.GAMMA, point, {"shape": float(shape), "scale": float(scale)}
                 )
                 self.assertEqual(got_cdf.dtype, np.float64)
-                _assert_within_budget(self, got_cdf, want_cdf)
-                _assert_within_budget(self, got_sf, want_sf)
+                _assert_bit_identical(self, got_cdf, want_cdf)
+                _assert_bit_identical(self, got_sf, want_sf)
                 # The saturation outside the support is exact for both paths.
                 off = point <= 0.0
                 self.assertTrue(np.all(got_cdf[off] == 0.0))
@@ -152,7 +134,7 @@ class GammaCdfSfParityTests(unittest.TestCase):
         got = cdf("gamma", point, **parameters)
         want = _scalar_reference("cdf", FamilyId.GAMMA, point, parameters)
         self.assertEqual(got.shape, (3, 3))
-        _assert_within_budget(self, got, want)
+        _assert_bit_identical(self, got, want)
 
     def test_an_empty_gamma_array_stays_empty(self) -> None:
         empty = np.array([])
@@ -172,7 +154,7 @@ class GammaPpfParityTests(unittest.TestCase):
                     want = _scalar_reference(
                         "ppf", FamilyId.GAMMA, point, {"shape": shape, "scale": scale}
                     )
-                    _assert_within_budget(self, got, want)
+                    _assert_bit_identical(self, got, want)
 
     def test_the_zero_quantile_result_agrees_with_the_scalar_kernel(self) -> None:
         # A tiny shape makes the CDF at the smallest subnormal already reach the
@@ -180,7 +162,7 @@ class GammaPpfParityTests(unittest.TestCase):
         point = np.array([1e-300, 0.5, 1.0 - 1e-9])
         got = ppf("gamma", point, shape=0.5, scale=1.0)
         want = _scalar_reference("ppf", FamilyId.GAMMA, point, {"shape": 0.5, "scale": 1.0})
-        _assert_within_budget(self, got, want)
+        _assert_bit_identical(self, got, want)
         self.assertEqual(got[0], 0.0)
 
 
@@ -200,8 +182,8 @@ class NormalCdfSfParityTests(unittest.TestCase):
                 want_sf = _scalar_reference(
                     "sf", FamilyId.NORMAL, point, {"mu": mu, "sigma": sigma}
                 )
-                _assert_within_budget(self, got_cdf, want_cdf, exact=True)
-                _assert_within_budget(self, got_sf, want_sf, exact=True)
+                _assert_bit_identical(self, got_cdf, want_cdf)
+                _assert_bit_identical(self, got_sf, want_sf)
 
 
 class NormalPpfParityTests(unittest.TestCase):
@@ -214,7 +196,7 @@ class NormalPpfParityTests(unittest.TestCase):
                     want = _scalar_reference(
                         "ppf", FamilyId.NORMAL, point, {"mu": mu, "sigma": sigma}
                     )
-                    _assert_within_budget(self, got, want)
+                    _assert_bit_identical(self, got, want)
 
 
 class LognormalParityTests(unittest.TestCase):
@@ -227,8 +209,8 @@ class LognormalParityTests(unittest.TestCase):
                 got_sf = sf("lognormal", point, **parameters)
                 want_cdf = _scalar_reference("cdf", FamilyId.LOGNORMAL, point, parameters)
                 want_sf = _scalar_reference("sf", FamilyId.LOGNORMAL, point, parameters)
-                _assert_within_budget(self, got_cdf, want_cdf)
-                _assert_within_budget(self, got_sf, want_sf)
+                _assert_bit_identical(self, got_cdf, want_cdf)
+                _assert_bit_identical(self, got_sf, want_sf)
                 off = point <= 0.0
                 self.assertTrue(np.all(got_cdf[off] == 0.0))
                 self.assertTrue(np.all(got_sf[off] == 1.0))
@@ -242,7 +224,7 @@ class LognormalParityTests(unittest.TestCase):
                     want = _scalar_reference(
                         "ppf", FamilyId.LOGNORMAL, point, {"mu_log": mu_log, "sigma_log": sigma_log}
                     )
-                    _assert_within_budget(self, got, want)
+                    _assert_bit_identical(self, got, want)
 
 
 class NativeTableShapeTests(unittest.TestCase):

@@ -16,9 +16,10 @@ Python ``float``; otherwise it is a ``float64`` ndarray of the broadcast shape.
 The exponential, Weibull and right-Gumbel families are evaluated by numpy-native
 kernels for every operation.  The normal, lognormal and gamma families have
 numpy-native ``cdf``, ``sf`` and ``ppf`` kernels (ADR-0025) that mirror the
-verified scalar algorithms within the native-family ulp budget of the scalar
-result; their ``logpdf`` still wraps the scalar kernel element by element, so
-it matches the scalar result exactly but is not fast.
+verified scalar algorithms and call the same C math functions, so their array
+results match the scalar result bit for bit; their ``logpdf`` still wraps the
+scalar kernel element by element, so it matches the scalar result exactly but
+is not fast.
 
 The earlier forms that passed the parameters as a mapping
 (``cdf(family, x, {"rate": 1.0})`` and
@@ -809,9 +810,9 @@ def _array_table(
     The exponential, Weibull and right-Gumbel families have numpy-native array
     kernels for every operation.  Under ADR-0025 (issue #132) the normal,
     lognormal and gamma families have native ``cdf``/``sf``/``ppf`` kernels
-    within the native-family ulp budget of the scalar reference; their
-    ``logpdf`` still wraps the scalar kernel element by element, matching it
-    exactly but not fast.
+    that call the scalar kernels' own C math functions, so they match the
+    scalar reference bit for bit; their ``logpdf`` still wraps the scalar
+    kernel element by element, matching it exactly but not fast.
 
     :returns: a read-only mapping from family to array kernel.
     """
