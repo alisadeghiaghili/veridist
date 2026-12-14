@@ -121,7 +121,7 @@ class CensoredAcceptanceTests(unittest.TestCase):
                 self.assertEqual(plain.method, "refit_monte_carlo")
 
     def test_plain_and_typed_observations_may_mix(self) -> None:
-        observations: list[Any] = [*MIXED_TIMES[:4], RightCensoredLifetime(6.0), MIXED_TIMES[6:]]
+        observations: list[Any] = [*MIXED_TIMES[:4], RightCensoredLifetime(6.0), *MIXED_TIMES[6:]]
         result = refit_monte_carlo_gof(
             observations=observations,
             family="lognormal",

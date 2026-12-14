@@ -31,8 +31,18 @@ from math import expm1, floor, fsum, isfinite, log, sqrt
 from typing import Any, Final, cast
 
 from veridist.domain._numeric import is_float, is_integer, is_real
-from veridist.domain.lifetimes import ExactLifetime
-from veridist.domain.values import ExactValue
+from veridist.domain.lifetimes import (
+    ExactLifetime,
+    IntervalCensoredLifetime,
+    LeftCensoredLifetime,
+    RightCensoredLifetime,
+)
+from veridist.domain.values import (
+    ExactValue,
+    IntervalCensoredValue,
+    LeftCensoredValue,
+    RightCensoredValue,
+)
 from veridist.engine.errors import VeridistError
 from veridist.families.dispatch import fit as _fit_family
 from veridist.families.registry import FAMILY_REGISTRY, FamilyId
@@ -42,7 +52,14 @@ from veridist.statistics.distributions import cdf, sample
 
 
 class GofStatistic(StrEnum):
-    """Statistics admitted to the uncensored refit simulation cell."""
+    """Statistics admitted to the refit simulation cells.
+
+    The uncensored cell computes the classic EDF statistics of the fitted CDF
+    at the ordered observations.  The censored cell (right-censored lifetime
+    samples) computes Kaplan-Meier discrepancy statistics: the supremum
+    distance for KS and the tail-weighted and uniform discrepancy integrals
+    for AD and CvM, each calibrated by the same refit Monte Carlo null.
+    """
 
     KS = "KS"
     AD = "AD"
@@ -609,6 +626,7 @@ def _summarize(
     replicates: int,
     successful: int,
     failed: int,
+    method: str = "refit_monte_carlo",
 ) -> RefitMonteCarloGof:
     """Turn exceedance counts into p-values, a Monte Carlo standard error and an interval."""
 
@@ -628,6 +646,7 @@ def _summarize(
         (max(0.0, primary - 1.96 * standard_error), min(1.0, primary + 1.96 * standard_error)),
         p_values,
         primary_statistic,
+        method,
     )
 
 
@@ -694,6 +713,211 @@ def _model_refit_gof(
             if trial[statistic] >= observed[statistic]:
                 exceedances[statistic] += 1
     return _summarize(requested, exceedances, replicates, successful, failed)
+
+
+# --- the right-censored refit Monte Carlo cell (WP-2, ADR-0007) ----------------
+
+
+def _typed_censored_observations(
+    times: Sequence[float], events: Sequence[bool]
+) -> tuple[Any, ...]:
+    """Wrap ``(time, event)`` pairs in the typed observation the fits consume."""
+
+    return tuple(
+        ExactLifetime(time) if event else RightCensoredLifetime(time)
+        for time, event in zip(times, events, strict=True)
+    )
+
+
+def _converged_fit_censored(
+    family: FamilyId, times: Sequence[float], events: Sequence[bool]
+) -> tuple[FitSuccess | None, str]:
+    """Fit the family to typed right-censored observations: the fit, or ``None`` and the code."""
+
+    result = _fit_family(family, _typed_censored_observations(times, events))
+    if not isinstance(result, FitSuccess):
+        return None, str(result.code.value)
+    if not result.converged:
+        return None, "NOT_CONVERGED"
+    return result, ""
+
+
+def _observed_fit_censored(
+    family: FamilyId, times: Sequence[float], events: Sequence[bool]
+) -> FitSuccess:
+    """Fit the observed censored sample, or raise :class:`GofFitError` naming the code."""
+
+    result, code = _converged_fit_censored(family, times, events)
+    if result is None:
+        raise GofFitError(family, code)
+    return result
+
+
+def _censored_statistics(
+    family: FamilyId,
+    times: Sequence[float],
+    events: Sequence[bool],
+    parameters: Mapping[str, float],
+) -> Mapping[GofStatistic, float]:
+    """The Kaplan-Meier discrepancy statistics of one ``(time, event)`` sample.
+
+    The observations are sorted by time (an event precedes a censoring at the
+    same time); ``F_KM`` is the Kaplan-Meier estimate and ``F`` the fitted
+    model's CDF at the ordered times.  KS is the supremum distance between the
+    two curves across the steps of ``F_KM`` — with no censoring it is exactly
+    the uncensored cell's KS.  AD and CvM are the tail-weighted and uniform
+    discretizations of the ``(F_KM - F)``-squared discrepancy on the uniform
+    ``1/n`` observation mass; the refit Monte Carlo null calibrates all three,
+    so no analytic null is claimed for them (ADR-0007).
+    """
+
+    np = import_module("numpy")
+    size = len(times)
+    order = sorted(range(size), key=lambda index: (times[index], not events[index]))
+    ordered_times = tuple(times[index] for index in order)
+    ordered_events = tuple(events[index] for index in order)
+    model_probabilities = cdf(
+        family, np.asarray(ordered_times, dtype=np.float64), **parameters
+    ).tolist()
+    if not all(isfinite(probability) for probability in model_probabilities):
+        raise ArithmeticError("the fitted CDF is not finite at every observation")
+    # The Kaplan-Meier estimate: within each tie group the risk set is every
+    # remaining observation (a censoring at the group's time is at risk there),
+    # and only the group's events move the survival.
+    km_before: list[float] = [0.0] * size
+    km_after: list[float] = [0.0] * size
+    survival = 1.0
+    position = 0
+    while position < size:
+        group_end = position
+        time = ordered_times[position]
+        while group_end < size and ordered_times[group_end] == time:
+            group_end += 1
+        deaths = sum(1 for index in range(position, group_end) if ordered_events[index])
+        at_risk = size - position
+        before = survival
+        if deaths:
+            survival *= 1.0 - deaths / at_risk
+        for index in range(position, group_end):
+            km_before[index] = 1.0 - before
+            km_after[index] = 1.0 - survival
+        position = group_end
+    ks = max(
+        max(
+            km_after[index] - model_probabilities[index],
+            model_probabilities[index] - km_before[index],
+        )
+        for index in range(size)
+    )
+    clipped = tuple(
+        min(1.0 - _PROBABILITY_MARGIN, max(_PROBABILITY_MARGIN, value))
+        for value in model_probabilities
+    )
+    ad = 0.0
+    cvm = 0.0
+    for index in range(size):
+        discrepancy = km_after[index] - model_probabilities[index]
+        cvm += discrepancy * discrepancy
+        ad += discrepancy * discrepancy / (clipped[index] * (1.0 - clipped[index]))
+    return {
+        GofStatistic.KS: ks,
+        GofStatistic.AD: ad / size,
+        GofStatistic.CVM: cvm / size,
+    }
+
+
+def _censor_to_pattern(
+    times: Sequence[float], events: Sequence[bool], drawn: Sequence[float], bound: float
+) -> tuple[tuple[float, ...], tuple[bool, ...]]:
+    """Regenerate the censored null from lifetimes drawn under the fitted model.
+
+    A censored position regenerates at its own design time: ``(min(drawn, t),
+    drawn <= t)`` — the drawn lifetime is censored exactly as the observed one
+    was.  An exact position regenerates below the design bound (the latest
+    observed censoring time): the drawn lifetime stays exact when it is within
+    the bound, and is censored at the bound when it passes it, mirroring the
+    design that produced the observation.  Freezing the observed pattern
+    instead would draw exact replicates unrestricted while the observed exact
+    values are design-restricted, and the power evidence of the calibration
+    suite rejects that null; the regenerated pattern is the design's own law.
+    """
+
+    rep_times: list[float] = []
+    rep_events: list[bool] = []
+    for time, event, value in zip(times, events, drawn, strict=True):
+        if event:
+            if value <= bound:
+                rep_times.append(value)
+                rep_events.append(True)
+            else:
+                rep_times.append(bound)
+                rep_events.append(False)
+        else:
+            rep_times.append(min(value, time))
+            rep_events.append(value <= time)
+    return tuple(rep_times), tuple(rep_events)
+
+
+def _censored_refit_gof(
+    family: FamilyId,
+    times: Sequence[float],
+    events: Sequence[bool],
+    fitted: FitSuccess,
+    requested: tuple[GofStatistic, ...],
+    replicates: int,
+    rng: Any,
+) -> RefitMonteCarloGof:
+    """Refit Monte Carlo for a right-censored lifetime sample.
+
+    Every replicate draws the sample's size of lifetimes from the fitted model
+    with ``rng``, regenerates the censored null from the design (censored
+    positions censor at their observed design times; exact positions stay
+    exact below the design bound and censor at it above), refits the family's
+    censored maximum likelihood and compares the refit model's Kaplan-Meier
+    statistics with the observed ones.  Refits that fail are counted, not
+    retried.  The result names its calibration path
+    ``"refit_monte_carlo_censored"``.
+    """
+
+    try:
+        observed = _censored_statistics(family, times, events, fitted.parameters)
+    except (ArithmeticError, ValueError) as error:
+        raise GofFitError(family, "NOT_REPRESENTABLE") from error
+    parameters = dict(fitted.parameters)
+    size = len(times)
+    # The design bound for exact replicates: the latest observed censoring
+    # time.  Under a common administrative cutoff this is the cutoff itself;
+    # under heterogeneous censoring times it bounds the exact draws by the
+    # latest censoring the design shows.
+    bound = max(time for time, event in zip(times, events, strict=True) if not event)
+    exceedances = {statistic: 0 for statistic in requested}
+    successful = 0
+    failed = 0
+    for _ in range(replicates):
+        trial: Mapping[GofStatistic, float] | None = None
+        try:
+            drawn = sample(family, size, rng=rng, **parameters)
+            rep_times, rep_events = _censor_to_pattern(times, events, drawn, bound)
+            refit, _ = _converged_fit_censored(family, rep_times, rep_events)
+            if refit is not None:
+                trial = _censored_statistics(family, rep_times, rep_events, refit.parameters)
+        except (ArithmeticError, ValueError):
+            trial = None
+        if trial is None:
+            failed += 1
+            continue
+        successful += 1
+        for statistic in requested:
+            if trial[statistic] >= observed[statistic]:
+                exceedances[statistic] += 1
+    return _summarize(
+        requested,
+        exceedances,
+        replicates,
+        successful,
+        failed,
+        method="refit_monte_carlo_censored",
+    )
 
 
 def _checked_gof_arguments(
@@ -772,9 +996,156 @@ def _model_values(family: FamilyId, values: tuple[float, ...]) -> tuple[float, .
     return floats
 
 
+_LEFT_INTERVAL_MESSAGE = (
+    "goodness-of-fit supports exact and right-censored observations; "
+    "left- and interval-censored observations are not supported"
+)
+_TRUNCATION_MESSAGE = (
+    "goodness-of-fit supports exact and right-censored observations without a "
+    "truncation window; truncated observations are not supported"
+)
+_VALUE_FAMILY_MESSAGE = (
+    "goodness-of-fit for normal and gumbel_right accepts exactly observed plain "
+    "values only; censored or typed value observations are not supported"
+)
+
+
+def _admitted_observations(
+    family: FamilyId, observations: Iterable[Any], limit: int
+) -> tuple[tuple[float, ...], tuple[bool, ...]]:
+    """Collect one family's admitted observations as ``(times, events)`` pairs.
+
+    A scale source, or more than ``limit`` observations, is refused
+    (:class:`RefitGofRefused`) before the rest are read.  A lifetime family
+    admits plain reals and the typed exact/right-censored lifetime observations
+    without a truncation window; a value family admits plain reals only.  Any
+    other observation kind raises ``TypeError`` naming what is unsupported.
+    """
+
+    if isinstance(observations, Source):
+        raise RefitGofRefused(RefitRefusedReason.SCALE_SOURCE, limit)
+    if isinstance(observations, Sized) and len(observations) > limit:
+        raise RefitGofRefused(RefitRefusedReason.ROW_LIMIT_EXCEEDED, limit)
+    items = tuple(islice(observations, limit + 1))
+    if len(items) > limit:
+        raise RefitGofRefused(RefitRefusedReason.ROW_LIMIT_EXCEEDED, limit)
+    lifetime = family in _LIFETIME_FAMILIES
+    times: list[float] = []
+    events: list[bool] = []
+    for item in items:
+        if isinstance(item, ExactLifetime | RightCensoredLifetime):
+            if item.truncation_lower is not None or item.truncation_upper is not None:
+                raise TypeError(_TRUNCATION_MESSAGE)
+            if not lifetime:
+                raise TypeError(
+                    "goodness-of-fit for a value family accepts plain values only; "
+                    "lifetime observation objects are not supported"
+                )
+            times.append(float(item.time))
+            events.append(isinstance(item, ExactLifetime))
+            continue
+        if isinstance(item, ExactValue | RightCensoredValue):
+            if item.truncation_lower is not None or item.truncation_upper is not None:
+                raise TypeError(_TRUNCATION_MESSAGE)
+            if lifetime:
+                raise TypeError(
+                    "goodness-of-fit for a lifetime family accepts lifetime "
+                    "observations; value observation objects are not supported"
+                )
+            raise TypeError(_VALUE_FAMILY_MESSAGE)
+        if isinstance(item, LeftCensoredLifetime | IntervalCensoredLifetime):
+            raise TypeError(_LEFT_INTERVAL_MESSAGE)
+        if isinstance(item, LeftCensoredValue | IntervalCensoredValue):
+            raise TypeError(_LEFT_INTERVAL_MESSAGE)
+        if is_real(item):
+            try:
+                times.append(float(item))
+            except OverflowError:
+                # An int beyond binary64 range: the finiteness gate below
+                # raises the cell's "must be finite" ValueError, as before.
+                times.append(float("inf"))
+            events.append(True)
+            continue
+        if lifetime:
+            raise TypeError(
+                "observations must be plain real numbers or exact/right-censored "
+                "lifetime observations; any other object is not supported"
+            )
+        raise TypeError(
+            "observations must be plain real numbers; any other object is not supported"
+        )
+    return tuple(times), tuple(events)
+
+
+def _assess_admission(
+    observations: Iterable[Any], limit: int
+) -> tuple[tuple[float, ...], tuple[bool, ...], str]:
+    """Collect a mixed-sample admission as ``(times, events, kind)``.
+
+    ``kind`` is ``"plain"`` (plain reals only), ``"lifetime"`` (plain plus
+    typed lifetime observations) or ``"value"`` (plain plus typed value
+    observations); mixing the two typed kinds is refused.  Left- and
+    interval-censored observations, truncation windows, scale sources and
+    oversized samples are refused as in :func:`_admitted_observations`.
+    """
+
+    if isinstance(observations, Source):
+        raise RefitGofRefused(RefitRefusedReason.SCALE_SOURCE, limit)
+    if isinstance(observations, Sized) and len(observations) > limit:
+        raise RefitGofRefused(RefitRefusedReason.ROW_LIMIT_EXCEEDED, limit)
+    items = tuple(islice(observations, limit + 1))
+    if len(items) > limit:
+        raise RefitGofRefused(RefitRefusedReason.ROW_LIMIT_EXCEEDED, limit)
+    times: list[float] = []
+    events: list[bool] = []
+    typed = ""
+    for item in items:
+        if isinstance(
+            item,
+            ExactLifetime | RightCensoredLifetime | ExactValue | RightCensoredValue,
+        ):
+            if item.truncation_lower is not None or item.truncation_upper is not None:
+                raise TypeError(_TRUNCATION_MESSAGE)
+            if isinstance(item, ExactLifetime | RightCensoredLifetime):
+                if typed == "value":
+                    raise TypeError(
+                        "one sample carries only one typed observation kind; mixing "
+                        "lifetime and value observations is not supported"
+                    )
+                typed = "lifetime"
+                times.append(float(item.time))
+                events.append(isinstance(item, ExactLifetime))
+                continue
+            if typed == "lifetime":
+                raise TypeError(
+                    "one sample carries only one typed observation kind; mixing "
+                    "lifetime and value observations is not supported"
+                )
+            typed = "value"
+            times.append(float(item.value))
+            events.append(isinstance(item, ExactValue))
+            continue
+        if isinstance(item, LeftCensoredLifetime | IntervalCensoredLifetime):
+            raise TypeError(_LEFT_INTERVAL_MESSAGE)
+        if isinstance(item, LeftCensoredValue | IntervalCensoredValue):
+            raise TypeError(_LEFT_INTERVAL_MESSAGE)
+        if is_real(item):
+            try:
+                times.append(float(item))
+            except OverflowError:
+                times.append(float("inf"))
+            events.append(True)
+            continue
+        raise TypeError(
+            "observations must be plain real numbers or exact/right-censored "
+            "observations; any other object is not supported"
+        )
+    return tuple(times), tuple(events), typed or "plain"
+
+
 def refit_monte_carlo_gof(
     *,
-    observations: Iterable[float],
+    observations: Iterable[Any],
     family: FamilyId | str,
     statistics: frozenset[GofStatistic],
     replicates: int,
@@ -788,9 +1159,21 @@ def refit_monte_carlo_gof(
     ``observations`` are finite, exactly observed real numbers: strictly
     positive for the lifetime families (``exponential``, ``gamma``,
     ``weibull_min``, ``lognormal``), any real number for ``normal`` and
-    ``gumbel_right``.  Censored observations are not supported and raise
-    ``TypeError``.  At least three observations are needed for the two-parameter
-    families and one for ``exponential``.
+    ``gumbel_right``.  A lifetime family also admits the typed
+    :class:`~veridist.domain.lifetimes.ExactLifetime` and
+    :class:`~veridist.domain.lifetimes.RightCensoredLifetime` observations
+    (mixed freely with plain reals); a sample holding any right-censored
+    observation runs the censored cell: every replicate draws the sample's
+    lifetimes from the fitted model, regenerates the censored null from the
+    design (a censored position censors at its observed design time; an exact
+    position stays exact below the design bound — the latest observed censoring
+    time — and censors at it above), refits the censored maximum likelihood
+    and compares Kaplan-Meier discrepancy statistics, and the result names its
+    calibration path ``"refit_monte_carlo_censored"``.  Left- and
+    interval-censored observations, truncation windows, value observations for
+    a lifetime family and censored observations for ``normal``/``gumbel_right``
+    raise ``TypeError``.  At least three observations are needed for the
+    two-parameter families and one for ``exponential``.
 
     The observed sample is fitted with the library's own maximum-likelihood fit;
     if that fit fails, :class:`GofFitError` names the failure code and no
@@ -807,8 +1190,8 @@ def refit_monte_carlo_gof(
     scale source, are refused with :class:`RefitGofRefused`; the run is never made on a subsample.
 
     :param observations: an iterable of plain, finite, exactly observed real
-        numbers (no censored or typed observation objects); strictly positive
-        for the lifetime families.
+        numbers; strictly positive for the lifetime families, which also admit
+        the typed exact and right-censored lifetime observations (see above).
     :param family: a :class:`~veridist.families.registry.FamilyId` or its
         string value; one of the six registered families.
     :param statistics: a non-empty ``frozenset`` of :class:`GofStatistic`
@@ -824,7 +1207,9 @@ def refit_monte_carlo_gof(
     :raises TypeError: when ``statistics`` is not a non-empty ``frozenset`` of
         ``GofStatistic`` values, ``rng`` is not a ``numpy.random.Generator``,
         ``family`` is neither a ``FamilyId`` nor its string value, or an
-        observation is censored or a typed observation object.
+        observation kind is not admitted for the family (left- or
+        interval-censored, truncated, a value observation for a lifetime
+        family, or a censored observation for a value family).
     :raises ValueError: when ``replicates`` or ``max_observations`` is not a
         positive integer, the sample is empty or outside the family's support,
         or ``family`` names no registered family.
@@ -851,15 +1236,44 @@ def refit_monte_carlo_gof(
         True
         >>> result.method
         'refit_monte_carlo'
+
+        A right-censored sample runs the censored cell and names its
+        calibration path::
+
+        >>> from veridist import ExactLifetime, RightCensoredLifetime
+        >>> censored = refit_monte_carlo_gof(
+        ...     observations=[
+        ...         ExactLifetime(1.2), RightCensoredLifetime(2.3), ExactLifetime(0.7),
+        ...         RightCensoredLifetime(3.1), ExactLifetime(1.8), RightCensoredLifetime(4.0),
+        ...     ],
+        ...     family="exponential",
+        ...     statistics=frozenset({GofStatistic.KS}),
+        ...     replicates=10,
+        ...     rng=np.random.default_rng(20261214),
+        ... )
+        >>> censored.method
+        'refit_monte_carlo_censored'
     """
 
     family_id, requested, count = _checked_gof_arguments(family, statistics, replicates, rng)
-    values = _plain_values(observations, _checked_limit(max_observations))
-    if family_id is FamilyId.EXPONENTIAL:
-        return _exponential_refit_gof(values, requested, count, rng)
-    floats = _model_values(family_id, values)
-    return _model_refit_gof(
-        family_id, floats, _observed_fit(family_id, floats), requested, count, rng
+    times, events = _admitted_observations(
+        family_id, observations, _checked_limit(max_observations)
+    )
+    if family_id is FamilyId.EXPONENTIAL and all(events):
+        return _exponential_refit_gof(times, requested, count, rng)
+    floats = _model_values(family_id, times)
+    if all(events):
+        return _model_refit_gof(
+            family_id, floats, _observed_fit(family_id, floats), requested, count, rng
+        )
+    return _censored_refit_gof(
+        family_id,
+        floats,
+        events,
+        _observed_fit_censored(family_id, floats, events),
+        requested,
+        count,
+        rng,
     )
 
 
@@ -900,12 +1314,12 @@ def bootstrap_interval(
 
     ``family`` is any of the six registered families (a
     :class:`~veridist.families.registry.FamilyId` or its string value) and
-    ``observations`` follow the admission rules of :func:`refit_monte_carlo_gof`:
-    finite, exactly observed real numbers, strictly positive for the lifetime
-    families (``exponential``, ``gamma``, ``weibull_min``, ``lognormal``), any
-    real number for ``normal`` and ``gumbel_right``, at least the family's
-    minimum count.  Censored observations are not supported and raise
-    ``TypeError``.  A sample of more than ``max_observations`` observations
+    ``observations`` are finite, exactly observed plain real numbers: strictly
+    positive for the lifetime families (``exponential``, ``gamma``,
+    ``weibull_min``, ``lognormal``), any real number for ``normal`` and
+    ``gumbel_right``, at least the family's minimum count.  The bootstrap
+    interval stays exact-only in this release: typed or censored observations
+    raise ``TypeError``.  A sample of more than ``max_observations`` observations
     (``REFIT_MAX_OBSERVATIONS`` unless raised), and a scale source, are refused
     with :class:`RefitGofRefused`; the interval is never made on a subsample.
 
@@ -1145,7 +1559,7 @@ def _failed_candidate(family: FamilyId, code: str) -> FamilyCandidate:
 
 def assess_families(
     *,
-    observations: Iterable[float],
+    observations: Iterable[Any],
     families: Iterable[FamilyId | str] | None = None,
     statistic: GofStatistic = GofStatistic.AD,
     replicates: int,
@@ -1155,8 +1569,15 @@ def assess_families(
 ) -> FamilyAssessment:
     """Fit several families to one sample, test each by refit Monte Carlo and select one.
 
-    Every family is fitted to the same finite, exactly observed ``observations``
-    (see :func:`refit_monte_carlo_gof` for what they may be).  ``families`` are
+    Every family is fitted to the same finite ``observations`` — plain reals,
+    or one sample carrying plain reals plus the typed exact/right-censored
+    observations (see :func:`refit_monte_carlo_gof` for the admission rules).
+    A sample holding any right-censored observation runs the censored cell of
+    :func:`refit_monte_carlo_gof` for every lifetime family and names its
+    calibration path ``"refit_monte_carlo_censored"``; a value family cannot be
+    assessed against a censored sample, so it gets a ``"CENSORED_NOT_SUPPORTED"``
+    row — and an explicitly requested value family raises ``TypeError`` instead.
+    ``families`` are
     :class:`~veridist.families.registry.FamilyId` values or their strings, in the
     order they are assessed; by default every registered family whose support
     contains the sample (strictly positive values for the lifetime families), in
@@ -1169,8 +1590,10 @@ def assess_families(
 
     A family that cannot be assessed gets a row with its ``failure_code`` and is
     not eligible: the observed fit failed, the sample is outside the family's
-    support (``"INVALID_SUPPORT"``) or smaller than the family's minimum size
-    (``"SAMPLE_TOO_SMALL"``).
+    support or of an observation kind it does not admit (``"INVALID_SUPPORT"``),
+    the sample is censored and the family is a value family
+    (``"CENSORED_NOT_SUPPORTED"``), or the sample is smaller than the family's
+    minimum size (``"SAMPLE_TOO_SMALL"``).
 
     One generator drives the whole assessment: families are processed in order and
     each eligible family's Monte Carlo draws its replicates from ``rng`` in turn, so
@@ -1181,7 +1604,9 @@ def assess_families(
     :class:`RefitGofRefused` before any family is fitted.
 
     :param observations: an iterable of plain, finite, exactly observed real
-        numbers (see :func:`refit_monte_carlo_gof`); must not be empty.
+        numbers, or one sample carrying plain reals plus the typed exact /
+        right-censored observations (see :func:`refit_monte_carlo_gof`); must
+        not be empty.
     :param families: an iterable of :class:`~veridist.families.registry.FamilyId`
         values or their strings, in assessment order; ``None`` (the default)
         assesses every registered family whose support contains the sample,
@@ -1202,7 +1627,8 @@ def assess_families(
         family and the adequacy-gated selection.
     :raises TypeError: when ``statistic`` is not a ``GofStatistic``, ``rng``
         is not a ``numpy.random.Generator``, ``families`` is a single string,
-        or an observation is censored or typed.
+        an observation kind is not admitted (see :func:`refit_monte_carlo_gof`),
+        or an explicitly requested value family meets a censored sample.
     :raises ValueError: when ``replicates`` or ``max_observations`` is not a
         positive integer, ``adequacy_threshold`` is not a real probability,
         ``observations`` is empty or not finite, ``families`` is empty or
@@ -1238,19 +1664,37 @@ def assess_families(
         raise TypeError("rng must be a numpy.random.Generator")
     threshold = _checked_threshold(adequacy_threshold)
     count = int(replicates)
-    plain = _plain_values(observations, _checked_limit(max_observations))
-    if not plain:
+    times, events, kind = _assess_admission(observations, _checked_limit(max_observations))
+    if not times:
         raise ValueError("observations must not be empty")
-    try:
-        values = tuple(float(value) for value in plain)
-    except OverflowError as error:
-        raise ValueError("observations must be finite") from error
+    values = times
     if not all(isfinite(value) for value in values):
         raise ValueError("observations must be finite")
-    assessed = _assessed_families(families, values)
+    censored = not all(events)
+    requested = None
+    if families is not None:
+        if isinstance(families, str):
+            raise TypeError("families must be an iterable of families, not a single string")
+        requested = tuple(families)
+    if requested is not None and censored and all(
+        FAMILY_REGISTRY.lookup(entry).id not in _LIFETIME_FAMILIES for entry in requested
+    ):
+        # Every explicitly requested family is a value family, which cannot be
+        # assessed against a censored sample: fail loudly instead of returning
+        # an all-unsupported assessment.  A mixed explicit request proceeds and
+        # gives the value families their unsupported rows.
+        raise TypeError(_VALUE_FAMILY_MESSAGE)
+    assessed = _assessed_families(requested, values)
 
     candidates: list[FamilyCandidate] = []
     for family in assessed:
+        lifetime = family in _LIFETIME_FAMILIES
+        if lifetime and kind == "value":
+            candidates.append(_failed_candidate(family, "INVALID_SUPPORT"))
+            continue
+        if not lifetime and censored:
+            candidates.append(_failed_candidate(family, "CENSORED_NOT_SUPPORTED"))
+            continue
         if not _admits(family, values):
             candidates.append(_failed_candidate(family, "INVALID_SUPPORT"))
             continue
@@ -1258,12 +1702,18 @@ def assess_families(
             candidates.append(_failed_candidate(family, "SAMPLE_TOO_SMALL"))
             continue
         try:
-            fitted = _observed_fit(family, values)
-            gof = (
-                _exponential_refit_gof(values, (statistic,), count, rng)
-                if family is FamilyId.EXPONENTIAL
-                else _model_refit_gof(family, values, fitted, (statistic,), count, rng)
-            )
+            if lifetime and censored:
+                fitted = _observed_fit_censored(family, values, events)
+                gof = _censored_refit_gof(
+                    family, values, events, fitted, (statistic,), count, rng
+                )
+            else:
+                fitted = _observed_fit(family, values)
+                gof = (
+                    _exponential_refit_gof(values, (statistic,), count, rng)
+                    if family is FamilyId.EXPONENTIAL
+                    else _model_refit_gof(family, values, fitted, (statistic,), count, rng)
+                )
         except GofFitError as error:
             candidates.append(_failed_candidate(family, error.code))
             continue
@@ -1294,7 +1744,15 @@ def assess_families(
         ),
         adequacy_threshold=threshold,
     )
-    return FamilyAssessment(tuple(candidates), selection, statistic, threshold, len(values), count)
+    return FamilyAssessment(
+        tuple(candidates),
+        selection,
+        statistic,
+        threshold,
+        len(values),
+        count,
+        method="refit_monte_carlo_censored" if censored else "refit_monte_carlo",
+    )
 
 
 def summarize_calibration(

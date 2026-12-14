@@ -197,20 +197,31 @@ class ArgumentValidationTests(unittest.TestCase):
                 with self.assertRaises(TypeError):
                     run(family, observations, rng=object())
 
-    def test_observations_must_be_plain_real_numbers(self) -> None:
-        rejected: tuple[Any, ...] = (
-            [ExactLifetime(1.0), ExactLifetime(2.0), ExactLifetime(3.0)],
-            [RightCensoredLifetime(1.0), 2.0, 3.0],
-            [ExactValue(1.0), ExactValue(2.0), ExactValue(3.0)],
-            [RightCensoredValue(1.0), 2.0, 3.0],
-            [1.0, 2.0, "3.0"],
-            [1.0, 2.0, None],
-            [1.0, 2.0, True],
-        )
+    def test_observations_are_admitted_or_refused_by_their_kind(self) -> None:
+        # WP-2 admission: a lifetime family admits plain reals and the typed
+        # exact/right-censored lifetime observations; a value family admits
+        # plain reals only.  An observation kind that does not belong to the
+        # family, and every non-real object, is refused with a TypeError.
+        # (The censored acceptance itself is pinned by
+        # test_censored_gof_contract.py.)
         for family in (*NON_EXPONENTIAL, "exponential"):
-            for observations in rejected:
+            lifetime = family == "exponential" or family in POSITIVE
+            mismatched = (
+                ([ExactValue(1.0), 2.0, 3.0], [RightCensoredValue(1.0), 2.0, 3.0])
+                if lifetime
+                else (
+                    [ExactLifetime(1.0), 2.0, 3.0],
+                    [RightCensoredLifetime(1.0), 2.0, 3.0],
+                )
+            )
+            for observations in (
+                *mismatched,
+                [1.0, 2.0, "3.0"],
+                [1.0, 2.0, None],
+                [1.0, 2.0, True],
+            ):
                 with self.subTest(family=family, observations=observations):
-                    with self.assertRaisesRegex(TypeError, "censored"):
+                    with self.assertRaises(TypeError):
                         run(family, observations)
 
     def test_observations_must_not_be_empty_or_non_finite(self) -> None:

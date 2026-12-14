@@ -12,7 +12,7 @@ from unittest.mock import patch
 import numpy as np
 
 from veridist import fit, inference, sample
-from veridist.domain.lifetimes import ExactLifetime, RightCensoredLifetime
+from veridist.domain.lifetimes import ExactLifetime
 from veridist.domain.values import ExactValue
 from veridist.families.registry import FamilyId
 from veridist.inference import (
@@ -474,14 +474,11 @@ class ArgumentValidationTests(unittest.TestCase):
                 assess([1.0, 2.0, bad])
         with self.assertRaisesRegex(ValueError, "must be finite"):
             assess([1.0, 2.0, 10**400])
-        for censored in (
-            [ExactLifetime(1.0), ExactLifetime(2.0), ExactLifetime(3.0)],
-            [RightCensoredLifetime(1.0), 2.0, 3.0],
-            [1.0, "2.0", 3.0],
-        ):
-            with self.subTest(observations=censored):
-                with self.assertRaisesRegex(TypeError, "censored"):
-                    assess(censored)
+        # WP-2: the typed exact/right-censored lifetime observations are
+        # admitted (test_censored_gof_contract.py pins their assessment);
+        # non-real observations remain refused.
+        with self.assertRaisesRegex(TypeError, "not supported"):
+            assess([1.0, "2.0", 3.0])
 
     def test_the_exponential_row_uses_the_exponential_cell(self) -> None:
         observations = positive_sample()
