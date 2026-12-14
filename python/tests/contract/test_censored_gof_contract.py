@@ -30,7 +30,9 @@ from veridist import (
     ExactLifetime,
     ExactValue,
     IntervalCensoredLifetime,
+    IntervalCensoredValue,
     LeftCensoredLifetime,
+    LeftCensoredValue,
     RightCensoredLifetime,
     RightCensoredValue,
     fit,
@@ -42,6 +44,7 @@ from veridist.inference import (
     GofStatistic,
     MonteCarloRefitFailure,
     RefitGofRefused,
+    RefitRefusedReason,
     SelectionCode,
     assess_families,
     bootstrap_interval,
@@ -204,6 +207,39 @@ class CensoredRefusalTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             scale.fit(tuple(mixed_sample()), "weibull_min")
 
+    def test_truncated_value_observations_are_refused(self) -> None:
+        self.assert_refused(
+            lambda: refit_monte_carlo_gof(
+                observations=[
+                    ExactValue(1.0, truncation_upper=9.0),
+                    ExactValue(2.0),
+                    ExactValue(3.0),
+                ],
+                family="weibull_min",
+                statistics=frozenset({GofStatistic.KS}),
+                replicates=5,
+                rng=np.random.default_rng(1),
+            ),
+            "not supported",
+        )
+
+    def test_left_and_interval_censored_value_observations_are_refused(self) -> None:
+        for observations in (
+            [LeftCensoredValue(1.0), ExactValue(2.0), ExactValue(3.0)],
+            [IntervalCensoredValue(1.0, 2.0), ExactValue(2.0), ExactValue(3.0)],
+        ):
+            with self.subTest(observations=observations):
+                self.assert_refused(
+                    lambda observations=observations: refit_monte_carlo_gof(
+                        observations=observations,
+                        family="weibull_min",
+                        statistics=frozenset({GofStatistic.KS}),
+                        replicates=5,
+                        rng=np.random.default_rng(1),
+                    ),
+                    "not supported",
+                )
+
     def test_bootstrap_interval_stays_exact_only(self) -> None:
         self.assert_refused(
             lambda: bootstrap_interval(
@@ -291,6 +327,39 @@ class CensoredTypedFailureTests(unittest.TestCase):
                 replicates=4,
                 rng=np.random.default_rng(2),
             )
+
+    def test_an_oversized_generator_is_refused_by_the_row_limit(self) -> None:
+        # A generator is not sized, so the length pre-check cannot fire; the
+        # read-ahead limit must refuse it before anything is fitted or drawn.
+        def endless() -> Any:
+            yield from (1.0, 2.0, 3.0)
+            yield from (4.0,) * 100
+
+        with self.assertRaises(RefitGofRefused) as caught:
+            refit_monte_carlo_gof(
+                observations=endless(),
+                family="exponential",
+                statistics=frozenset({GofStatistic.KS}),
+                replicates=5,
+                rng=np.random.default_rng(1),
+                max_observations=10,
+            )
+        self.assertIs(caught.exception.reason, RefitRefusedReason.ROW_LIMIT_EXCEEDED)
+
+    def test_an_oversized_generator_is_refused_by_assessment_too(self) -> None:
+        def endless() -> Any:
+            yield from (1.0, 2.0, 3.0)
+            yield from (4.0,) * 100
+
+        with self.assertRaises(RefitGofRefused) as caught:
+            assess_families(
+                observations=endless(),
+                statistic=GofStatistic.KS,
+                replicates=5,
+                rng=np.random.default_rng(1),
+                max_observations=10,
+            )
+        self.assertIs(caught.exception.reason, RefitRefusedReason.ROW_LIMIT_EXCEEDED)
 
 
 class CensoredFailureAccountingTests(unittest.TestCase):
@@ -460,6 +529,23 @@ class CensoredAssessmentAdmissionTests(unittest.TestCase):
                 rng=np.random.default_rng(11),
             )
         self.assertIn("not supported", str(captured.exception))
+
+    def test_left_and_interval_censored_value_observations_are_refused_by_assessment(
+        self,
+    ) -> None:
+        for observations in (
+            [LeftCensoredValue(1.0), ExactValue(2.0), ExactValue(3.0)],
+            [IntervalCensoredValue(1.0, 2.0), ExactValue(2.0), ExactValue(3.0)],
+        ):
+            with self.subTest(observations=observations):
+                with self.assertRaises(TypeError) as captured:
+                    assess_families(
+                        observations=observations,
+                        statistic=GofStatistic.KS,
+                        replicates=6,
+                        rng=np.random.default_rng(11),
+                    )
+                self.assertIn("not supported", str(captured.exception))
 
 
 if __name__ == "__main__":

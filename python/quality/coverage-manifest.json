@@ -130,7 +130,7 @@
     "src/veridist/families/results.py": {"statements": 35, "branches": 0},
     "src/veridist/families/uncertainty.py": {"statements": 424, "branches": 108},
     "src/veridist/families/weibull.py": {"statements": 115, "branches": 26},
-    "src/veridist/inference.py": {"statements": 411, "branches": 146},
+    "src/veridist/inference.py": {"statements": 605, "branches": 246},
     "src/veridist/reporting/__init__.py": {"statements": 2, "branches": 0},
     "src/veridist/reporting/exponential.py": {"statements": 54, "branches": 12},
     "src/veridist/scale/__init__.py": {"statements": 14, "branches": 0},
