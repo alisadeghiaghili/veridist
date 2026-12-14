@@ -18,7 +18,7 @@ would create a large, unvalidated and unmaintainable surface.
 
 ## Decision
 
-Use `engineering-docs/competitive-*` as a source-led baseline.
+Use `engineering-docs/veridist/competitive-*` as a source-led baseline.
 **Pareto-leading** means a small target workflow set beats its stated baseline
 on published trust criteria:
 support semantics, reproducible diagnostics, calibrated inference where

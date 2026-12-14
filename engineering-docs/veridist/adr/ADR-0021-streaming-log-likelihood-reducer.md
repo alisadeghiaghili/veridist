@@ -96,7 +96,7 @@ is also not an ancestor of this repository's current history, so it cannot
 bind to a reviewable candidate. The paragraph above describes the artifact's
 historical content and the checker's intended contract; it does not mean the
 artifact currently passes. No current performance, scale, or candidate-binding
-claim is made for this snapshot, matching `engineering-docs/v1-readiness.md`.
+claim is made for this snapshot, matching `engineering-docs/veridist/v1-readiness.md`.
 
 ## Test implications
 

@@ -106,5 +106,5 @@ historical content, not a currently passing check. The historical snapshot
 remains useful only for the independently reproducible source bytes, Decimal
 fit facts, one-pass counts, and logical retained-payload observations it
 records; it supports no current scale, throughput, or candidate-readiness
-claim, matching `engineering-docs/evidence/scale-csv-exponential-v1.md`
-and `engineering-docs/v1-readiness.md`.
+claim, matching `engineering-docs/veridist/evidence/scale-csv-exponential-v1.md`
+and `engineering-docs/veridist/v1-readiness.md`.
