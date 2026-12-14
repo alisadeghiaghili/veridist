@@ -137,7 +137,7 @@ Diese Beispiele teilen eine statistische Struktur, nicht dieselbe fachliche Bede
 
 Distribution Fitting kann Kandidaten anpassen, ihre Parameter schätzen und ihre Eignung vergleichen. Der beste Rang ist nicht automatisch die wahre datenerzeugende Verteilung; möglicherweise ist kein Kandidat ausreichend.
 
-Automatische Rangfolgen zwischen den aktuellen Fit-Familien sind ein Zukunftsziel. Die vorhandene Inferenz und angemessenheitsgesteuerte Auswahl decken alle sechs Familien ab, jedoch nur für endliche, unzensierte Stichproben im Arbeitsspeicher; eine Familie, die die Angemessenheitsprüfung besteht, wurde nicht verworfen, ist damit aber nicht das wahre Modell. Die [Funktionsleitfaden](https://github.com/alisadeghiaghili/veridist/blob/main/docs/capability-guide.de.md) dokumentiert den genauen Vertrag.
+Automatische Rangfolgen zwischen den aktuellen Fit-Familien sind ein Zukunftsziel. Die vorhandene Inferenz und angemessenheitsgesteuerte Auswahl decken alle sechs Familien für endliche Stichproben im Arbeitsspeicher ab, einschließlich rechtszensierter Lebensdauer-Beobachtungen für die Lebensdauerfamilien; eine Familie, die die Angemessenheitsprüfung besteht, wurde nicht verworfen, ist damit aber nicht das wahre Modell. Die [Funktionsleitfaden](https://github.com/alisadeghiaghili/veridist/blob/main/docs/capability-guide.de.md) dokumentiert den genauen Vertrag.
 
 ## Mit eigenen Daten arbeiten
 
@@ -174,11 +174,12 @@ Die Lebensdauerfamilien (Exponential, Weibull-Minimum, Lognormal und Gamma) verw
 
 ### Modellbewertung
 
-Endliche, unzensierte Stichproben unterstützen Refit-Monte-Carlo-KS/AD/CvM
-für alle sechs Familien (`refit_monte_carlo_gof`) sowie AIC/BIC und
-angemessenheitsgesteuerte Auswahl zwischen Familien (`assess_families`), jeweils
-mit einem aufrufereigenen Generator. Inferenz ist enger als Fitting: zensierte
-Beobachtungen werden nicht unterstützt; der
+Endliche Stichproben unterstützen Refit-Monte-Carlo-KS/AD/CvM für alle sechs
+Familien (`refit_monte_carlo_gof`) sowie AIC/BIC und angemessenheitsgesteuerte
+Auswahl zwischen Familien (`assess_families`), jeweils mit einem aufrufereigenen
+Generator. Die Lebensdauerfamilien akzeptieren zudem rechtszensierte
+Lebensdauer-Beobachtungen; Linkszensierung und Intervallzensierung werden in der
+Inferenz nicht unterstützt; der
 [Capability Guide](https://github.com/alisadeghiaghili/veridist/blob/main/docs/capability-guide.de.md)
 dokumentiert den genauen Umfang.
 
@@ -245,8 +246,8 @@ und statistische Korrektheit:
 - **Mehrmodell-Fitting und -Vergleich:** Rangfolgen mit Parametern,
   Vergleichsmaßen, Angemessenheitsinformation und einem expliziten Ergebnis,
   wenn kein Modell passt.
-- **Breitere statistische Bewertung:** Gütewerkzeuge auf
-  zensierte Beobachtungen und weitere Beobachtungsbedingungen ausdehnen.
+- **Breitere statistische Bewertung:** Gütewerkzeuge auf Linkszensierung,
+  Intervallzensierung und weitere Beobachtungsbedingungen ausdehnen.
 - **Effizientere Verarbeitung großer Daten:** Laufzeit und Speicher mit
   reproduzierbaren Experimenten messen und verbessern.
 - **Praktische Vignetten:** Von einer realen Frage über Daten zur Interpretation
