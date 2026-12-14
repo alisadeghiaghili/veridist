@@ -1,6 +1,6 @@
-# Known limits for Veridist 2.4
+# Known limits for Veridist 2.5
 
-This document defines the 2.4 release boundary for package version `2.4.0`.
+This document defines the 2.5 release boundary for package version `2.5.0`.
 
 ## What these limits mean in common applications
 
