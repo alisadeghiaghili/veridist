@@ -365,18 +365,23 @@ checkpoint classification fix (#136).
 
 Sequencing rules 1–6 are unchanged; rule 5's release chain now starts at R0.
 The sequencing of WP-12/WP-13 (the new direction of 2026-12-12) against
-WP-2..WP-9 is a maintainer decision at the 2.4.0 release: the proposal is
-WP-12 immediately after WP-1 (it is cheap and rides the scale-engine work
-while it is fresh) and WP-13 after its spike and ADR, with WP-2..WP-9 shifted
-or run in parallel according to capacity.
+WP-2..WP-9 was a maintainer decision at the 2.4.0 release. **Resolved
+2026-12-14 (maintainer direction, recorded in the 2026-12-14 decision
+register):** WP-2 (censored goodness-of-fit and adequacy) proceeds next as
+the active work package toward 2.5.0; WP-12 (Polars-first data ergonomics)
+and WP-13 (distributed scale tier — its spike passed, so the distributed-tier
+ADR is its first step) follow according to capacity under the parallelism
+clause.
 
 ### Immediate execution list (in order)
 
 1. **E1 — merge #137** when its CI is green (watcher active). **Done** (recorded above).
 2. **E2 — local cleanup:** remove the diagnostic worktree (`.pip-tmp/clean-wt`),
    `.venv`/`.venv-uv`, `.pip-tmp`, `.artifacts-tmp`, and the diagnostic branch
-   after #135's closure is recorded. **Pending** — the cleanup runs after the
-   2.4.0 release (the worktrees carry the WP-1 branches until then).
+   after #135's closure is recorded. **Done 2026-12-14:** the worktrees,
+   `.venv`, `.pip-tmp`, `.artifacts-tmp`, and the diagnostic branches are
+   removed after #153/#154 merged; `.venv-uv` is kept only while WP-2 needs a
+   local test environment and goes with the cleanup after WP-2's release.
 3. **E3 — decision (maintainer):** the local `main` has diverged from
    `origin/main` (35 unpushed local commits); reset, reconcile, or keep.
    **Resolved 2026-12-09:** local `main` reset to `origin/main`.
@@ -389,17 +394,18 @@ or run in parallel according to capacity.
    scale engine → bounded-batch censored accumulation → digest identity across
    batch size/partition/executor/resume → censored cells in the evidence
    ladder → `KNOWN_LIMITS` and matrix update in the same change → release R1.
-   **In progress:** slices 1–4 merged (#140, #143, #148); the wording change
-   rides the 2.4.0 track; the censored evidence artifact is produced by the
-   2.4.0 candidate run of `scale-evidence.yml`.
+   **Done:** slices 1–4 merged (#140, #143, #148); the wording change shipped
+   (#145); R1 shipped as 2.4.0, with the censored evidence artifact produced
+   by the 2026-12-12 `scale-evidence.yml` run.
 7. **E7 — new direction (maintainer, 2026-12-12):** WP-12 (Polars-first data
    ergonomics) and WP-13 (distributed scale tier via PySpark) added as Phase 5.
    The first executable step is the WP-13 spike: arbitrary-precision integer
    aggregation through PySpark Python workers, bit-identical to the native
    engine's exact state. **The spike passed (2026-12-12; result recorded in the
-   decisions register), so the distributed-tier ADR is the next step.** The
-   sequencing of WP-12/WP-13 against WP-2..WP-9 is a
-   maintainer decision at the 2.4.0 release.
+   decisions register), so the distributed-tier ADR is the next step for
+   WP-13.** **The sequencing is resolved (2026-12-14): WP-2 proceeds next;
+   WP-12/WP-13 follow according to capacity — see the sequencing note above
+   and the 2026-12-14 decision register.**
 
 ### Side tracks (parallelizable between work packages)
 
