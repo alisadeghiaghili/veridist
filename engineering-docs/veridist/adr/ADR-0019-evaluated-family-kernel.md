@@ -165,7 +165,7 @@ first-neglected-term remainder discipline in NIST DLMF §5.11, with terms
 through `1/(156 shape^13)`. At the selected `shape >= 8` threshold, the next
 term is below the ordinary scalar acceptance envelope. The implementation is
 an independent derivation under the binding migration rules in
-`engineering-docs/conventions.md`; no legacy source is a behavioural oracle
+`engineering-docs/veridist/conventions.md`; no legacy source is a behavioural oracle
 or runtime dependency. The test oracle pins
 `mpmath==1.3.0`, reconstructs every input from `float.as_integer_ratio()`, and
 uses `max(100, 200 + max(abs(floor(log10(abs(input))))))` decimal digits;
