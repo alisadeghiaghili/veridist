@@ -19,8 +19,10 @@ engine.  ``bootstrap_interval`` stays exact-only in this release.
 
 from __future__ import annotations
 
+import dataclasses
 import unittest
 from typing import Any
+from unittest.mock import patch
 
 import numpy as np
 
@@ -31,11 +33,14 @@ from veridist import (
     LeftCensoredLifetime,
     RightCensoredLifetime,
     RightCensoredValue,
+    fit,
+    inference,
     scale,
 )
 from veridist.inference import (
     GofFitError,
     GofStatistic,
+    MonteCarloRefitFailure,
     RefitGofRefused,
     SelectionCode,
     assess_families,
@@ -286,6 +291,175 @@ class CensoredTypedFailureTests(unittest.TestCase):
                 replicates=4,
                 rng=np.random.default_rng(2),
             )
+
+
+class CensoredFailureAccountingTests(unittest.TestCase):
+    """The censored cell counts refit failures exactly like the uncensored one."""
+
+    OUTCOMES = ("ok", "failure", "not_converged", "arithmetic", "value")
+
+    #: Twenty-four deterministic lifetimes, eight of them right-censored.
+    WIDE_TIMES = (
+        1.0, 1.8, 2.5, 3.4, 4.5, 5.2, 6.0, 7.3, 8.0, 9.6,
+        11.0, 12.5, 14.0, 16.0, 18.0, 21.0, 24.0, 28.0, 33.0, 40.0,
+        48.0, 60.0, 75.0, 95.0,
+    )
+    WIDE_CENSORED = frozenset({3.4, 9.6, 16.0, 24.0, 33.0, 48.0, 75.0, 95.0})
+
+    def wide_sample(self) -> list[Any]:
+        return [
+            RightCensoredLifetime(time) if time in self.WIDE_CENSORED else ExactLifetime(time)
+            for time in self.WIDE_TIMES
+        ]
+
+    def test_an_unrepresentable_observed_cdf_is_a_fit_error(self) -> None:
+        def broken(family: Any, x: Any, /, **parameters: Any) -> Any:
+            return np.full(len(x), np.nan)
+
+        with patch.object(inference, "cdf", side_effect=broken):
+            with self.assertRaises(GofFitError) as caught:
+                refit_monte_carlo_gof(
+                    observations=mixed_sample(),
+                    family="weibull_min",
+                    statistics=frozenset({GofStatistic.KS}),
+                    replicates=5,
+                    rng=np.random.default_rng(1),
+                )
+        self.assertEqual(caught.exception.code, "NOT_REPRESENTABLE")
+
+    def test_replicate_failures_are_counted_not_retried(self) -> None:
+        observations = self.wide_sample()
+        real = fit("weibull_min", observations)
+        failure = fit("weibull_min", [ExactLifetime(2.0)] * 4)
+        calls = {"count": 0}
+
+        def fitter(name: Any, values: Any, /, **options: Any) -> Any:
+            index = calls["count"]
+            calls["count"] += 1
+            if index == 0:  # the observed sample
+                return fit(name, values)
+            outcome = self.OUTCOMES[(index - 1) % len(self.OUTCOMES)]
+            if outcome == "ok":
+                return fit(name, values)
+            if outcome == "failure":
+                return failure
+            if outcome == "not_converged":
+                return dataclasses.replace(real, converged=False)
+            if outcome == "arithmetic":
+                raise ArithmeticError("synthetic refit failure")
+            raise ValueError("synthetic refit failure")
+
+        with patch.object(inference, "_fit_family", side_effect=fitter):
+            result = refit_monte_carlo_gof(
+                observations=observations,
+                family="weibull_min",
+                statistics=frozenset({GofStatistic.KS}),
+                replicates=10,
+                rng=np.random.default_rng(3),
+            )
+        # Replicates 1 and 6 fit; the other eight scripted outcomes fail.
+        self.assertEqual(result.requested_replicates, 10)
+        self.assertEqual(result.successful_replicates, 2)
+        self.assertEqual(result.failed_replicates, 8)
+
+    def test_every_replicate_failing_is_an_error(self) -> None:
+        observations = self.wide_sample()
+        real = fit("weibull_min", observations)
+        calls = {"count": 0}
+
+        def fitter(name: Any, values: Any, /, **options: Any) -> Any:
+            calls["count"] += 1
+            if calls["count"] == 1:  # the observed sample
+                return real
+            raise ArithmeticError("synthetic refit failure")
+
+        with patch.object(inference, "_fit_family", side_effect=fitter):
+            with self.assertRaises(MonteCarloRefitFailure):
+                refit_monte_carlo_gof(
+                    observations=observations,
+                    family="weibull_min",
+                    statistics=frozenset({GofStatistic.KS}),
+                    replicates=10,
+                    rng=np.random.default_rng(4),
+                )
+
+    def test_tied_event_and_censoring_times_run_deterministically(self) -> None:
+        observations = [
+            ExactLifetime(5.0),
+            RightCensoredLifetime(5.0),
+            ExactLifetime(2.0),
+            RightCensoredLifetime(8.0),
+            ExactLifetime(6.5),
+            RightCensoredLifetime(9.0),
+            ExactLifetime(3.0),
+            ExactLifetime(7.5),
+        ]
+        first = refit_monte_carlo_gof(
+            observations=observations,
+            family="weibull_min",
+            statistics=frozenset({GofStatistic.KS}),
+            replicates=8,
+            rng=np.random.default_rng(21),
+        )
+        second = refit_monte_carlo_gof(
+            observations=observations,
+            family="weibull_min",
+            statistics=frozenset({GofStatistic.KS}),
+            replicates=8,
+            rng=np.random.default_rng(21),
+        )
+        self.assertEqual(first, second)
+        self.assertEqual(first.method, "refit_monte_carlo_censored")
+
+
+class CensoredAssessmentAdmissionTests(unittest.TestCase):
+    def test_value_typed_observations_get_unsupported_rows_for_lifetime_families(
+        self,
+    ) -> None:
+        assessment = assess_families(
+            observations=[
+                ExactValue(1.0),
+                RightCensoredValue(2.0),
+                ExactValue(3.0),
+                ExactValue(4.0),
+            ],
+            families=("weibull_min", "gamma"),
+            statistic=GofStatistic.KS,
+            replicates=6,
+            rng=np.random.default_rng(11),
+        )
+        rows = {row.family.value: row for row in assessment.candidates}
+        self.assertEqual(rows["weibull_min"].failure_code, "INVALID_SUPPORT")
+        self.assertEqual(rows["gamma"].failure_code, "INVALID_SUPPORT")
+
+    def test_mixing_lifetime_and_value_observations_is_refused(self) -> None:
+        for observations in (
+            [ExactLifetime(1.0), ExactValue(2.0), ExactValue(3.0)],
+            [ExactValue(1.0), ExactLifetime(2.0), ExactValue(3.0)],
+        ):
+            with self.subTest(observations=observations):
+                with self.assertRaises(TypeError) as captured:
+                    assess_families(
+                        observations=observations,
+                        statistic=GofStatistic.KS,
+                        replicates=6,
+                        rng=np.random.default_rng(11),
+                    )
+                self.assertIn("mixing", str(captured.exception))
+
+    def test_truncated_observations_are_refused_by_assessment(self) -> None:
+        with self.assertRaises(TypeError) as captured:
+            assess_families(
+                observations=[
+                    ExactLifetime(3.0, truncation_upper=9.0),
+                    ExactLifetime(4.0),
+                    ExactLifetime(5.0),
+                ],
+                statistic=GofStatistic.KS,
+                replicates=6,
+                rng=np.random.default_rng(11),
+            )
+        self.assertIn("not supported", str(captured.exception))
 
 
 if __name__ == "__main__":
