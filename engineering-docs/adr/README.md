@@ -39,6 +39,7 @@ needed.
 | 0022 | Public stream sources and lease-accounted delivery bounds | Accepted |
 | 0023 | Local SQLite checkpoint store | Accepted |
 | 0024 | Data-platform architecture: numpy core, dataframe ergonomics, distributed tier | Accepted |
+| 0025 | Native array kernels for the normal, lognormal and gamma family operations | Accepted |
 
 ## Dependency notes
 

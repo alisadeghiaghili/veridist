@@ -4,6 +4,23 @@ This changelog covers only the nested `veridist` package. The repository-root
 legacy changelog describes the frozen `distfit_pro` history and is not a
 Veridist release record.
 
+## [Unreleased]
+
+### Changed
+
+- Array `cdf`, `sf`, and `ppf` for the normal, lognormal, and gamma families
+  now use numpy-native kernels that run the same verified scalar algorithms and
+  call the scalar kernels' own C math functions (ADR-0025, issue #132): the
+  array results match a scalar call bit for bit on every platform, and array
+  evaluation is 1.8–17x faster depending on operation and size (`ppf(gamma)`
+  on the reference machine, benchmark seed 20261214: 6.4 s to 1.5 s per 10,000
+  points, 10.2 min to 4.8 min per 1,000,000 points). Array `logpdf` for these
+  families is unchanged (it still
+  wraps the scalar kernel element by element). The scalar paths are untouched;
+  the unit parity suite pins bit-for-bit equality on wide grids and the
+  property test keeps a conservative ulp headroom on every CI lane. Benchmark:
+  `python/tools/bench_array_kernels.py`.
+
 ## [2.4.0] - 2026-12-12
 
 ### Added

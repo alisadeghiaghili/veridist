@@ -312,6 +312,7 @@ source + evidence + CI).
   TDD fix (RED: trailing-blank reproduction test) right after the 2.3.0
   release; ships as a patch (2.3.1) unless the maintainer bundles it into
   2.4.0.
+  **Shipped inside 2.4.0** (PR #146; the 2.4.0 release notes record the fix).
 - **#132 (performance):** `ppf`/`cdf` for gamma/normal/lognormal wrap scalar
   kernels through `numpy.frompyfunc` (`_vectorized.py`), so large inputs cost
   element-by-element (audit: `ppf(gamma)` ≈ 3.2 s per 10k points). **Scheduled
@@ -320,6 +321,12 @@ source + evidence + CI).
   are critical production scope, so the ADR-0006 gates apply in full. Runs
   between work packages; slots ahead of WP-2 only if the maintainer
   re-prioritises.
+  **Status (2026-12-14): decided and implemented** — ADR-0025: numpy-native
+  `cdf`/`sf`/`ppf` kernels that call the scalar kernels' own C math functions,
+  so the array results stay bit for bit identical (the first Linux CI run of
+  the numpy-ufunc variant rejected the 4-ulp budget at 5–11 ulp for
+  `ppf(gamma)`); PR #153, with the before/after benchmarks recorded in issue
+  #132. Awaiting merge.
 
 ### Release decision (resolved: Option A, 2026-12-09)
 

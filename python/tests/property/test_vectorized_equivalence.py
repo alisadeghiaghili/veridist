@@ -1,14 +1,20 @@
 """Array evaluation must reproduce the scalar path on randomized broadcast shapes.
 
-Normal, lognormal and gamma wrap the verified scalar kernels, so their array results
-must be *identical* to the scalar results.  Exponential, Weibull and right Gumbel use
-numpy-native kernels that mirror the scalar formulas; they are compared in units of
-the last place (``numpy.spacing``) rather than bit for bit, because numpy's and the C
-library's ``exp``/``log``/``pow`` may differ in the last bit between platforms.  The
-design target is 2 ulp; the tolerance used here leaves headroom for those differences
-and is applied on a domain that keeps the outer function well conditioned (a tail
-where ``exp(-exp(-z))`` amplifies a last-bit difference of the inner ``exp`` is not a
-property of the implementation).
+The exponential, Weibull, right-Gumbel log-density kernels and — under ADR-0025
+(issue #132) — the ``cdf``/``sf``/``ppf`` kernels of every family are numpy-native
+kernels that mirror the scalar formulas; they are compared in units of the last
+place (``numpy.spacing``) rather than bit for bit, because numpy's and the C
+library's ``exp``/``log``/``pow`` may differ in the last bit between platforms.
+The design target is 2 ulp; the tolerance used here leaves headroom for those
+differences and is applied on a domain that keeps the outer function well
+conditioned (a tail where ``exp(-exp(-z))`` amplifies a last-bit difference of
+the inner ``exp`` is not a property of the implementation).  The ADR-0025
+kernels call the scalar kernels' own C math functions, so their results are in
+practice bit for bit identical and the ulp comparison is conservative headroom
+for them; the unit parity suite pins their exactness on wide deterministic
+grids.  ``logpdf`` for the normal, lognormal and gamma families still wraps
+the verified scalar kernels, so their array results must remain *identical* to
+the scalar results.
 """
 
 from __future__ import annotations
@@ -21,10 +27,17 @@ from typing import Any
 import numpy as np
 
 from veridist.families.registry import FAMILY_REGISTRY, FamilyId, Operation
+from veridist.statistics import _vectorized as vec
 from veridist.statistics.distributions import cdf, logpdf, ppf, sf
 
-#: Family -> whether its array kernels are numpy-native (compared in ulp) or wrapped (exact).
-NATIVE = {FamilyId.EXPONENTIAL, FamilyId.WEIBULL_MIN, FamilyId.GUMBEL_RIGHT}
+#: The native-kernel table of each operation; a family in the table is compared
+#: in ulp units, a family outside it (wrapped log-density) bit for bit.
+_NATIVE_TABLES: dict[Operation, Mapping[FamilyId, Any]] = {
+    Operation.LOGPDF: vec.NATIVE_LOGPDF,
+    Operation.CDF: vec.NATIVE_CDF,
+    Operation.SF: vec.NATIVE_SF,
+    Operation.PPF: vec.NATIVE_PPF,
+}
 ULP_BUDGET = 4.0
 
 #: Shapes that numpy can broadcast together, including empty and 0-d ones.
@@ -131,7 +144,7 @@ class VectorizedEquivalenceTests(unittest.TestCase):
                         self.assertIsInstance(got, np.ndarray)
                         self.assertEqual(got.dtype, np.float64)
                         self.assertEqual(got.shape, expected_shape)
-                    if family in NATIVE:
+                    if family in _NATIVE_TABLES[operation]:
                         worst = float(np.max(_ulp_distance(got, want), initial=0.0))
                         self.assertLessEqual(worst, ULP_BUDGET)
                     else:

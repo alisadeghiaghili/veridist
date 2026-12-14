@@ -4,10 +4,20 @@ numpy is imported only when an array argument is actually seen, so the scalar
 paths (and ``import veridist``) stay free of it.
 
 Three families (exponential, Weibull, right Gumbel) have kernels written
-directly in numpy that mirror the formulas of the verified scalar kernels
-(``expm1``/``log1p`` wherever the scalar code uses them).  The other three
-(normal, lognormal, gamma) are evaluated by wrapping the scalar kernels with
-``numpy.frompyfunc``: numpy has no ``erfc`` or incomplete gamma function and
+directly in numpy for every operation that mirror the formulas of the verified
+scalar kernels (``expm1``/``log1p`` wherever the scalar code uses them).
+Under ADR-0025 (issue #132) the normal, lognormal and gamma families gained
+native numpy kernels for ``cdf``, ``sf`` and ``ppf``: they implement the same
+algorithms as the scalar kernels — the same series and continued-fraction
+recurrences, iteration budgets and convergence criteria — and every
+transcendental they call (``erfc``, ``lgamma``, ``log``, ``exp``, ``log1p``)
+is the scalar kernel's own C library function, mapped element by element, so
+the array results are bit for bit identical to the scalar kernels on every
+platform (numpy's ufuncs may differ from the C library's in the last bit
+between platforms, and the quantile bisection's comparisons amplify a
+last-bit difference).  ``logpdf`` for
+the normal, lognormal and gamma families still wraps the scalar kernel with
+``numpy.frompyfunc``: numpy has no incomplete gamma ufunc for the density and
 scipy is not a runtime dependency, so those results equal the scalar path
 exactly and are correct, but not fast.
 """
@@ -494,6 +504,399 @@ def _gumbel_right_ppf(q: Any, p: Mapping[str, Any]) -> Any:
     return p["location"] - p["scale"] * np.log(-np.log(q))
 
 
+# --- vectorized kernels for the normal, lognormal and gamma families --------
+# ADR-0025 (issue #132).  These kernels implement the same algorithms as the
+# scalar kernels in ``distributions`` — the same Acklam-plus-Newton quantile
+# method, the same power-series and modified-Lentz continued-fraction
+# recurrences with the same iteration budgets and convergence criteria, the
+# same bracket-and-bisect quantile method — so every result stays within the
+# native-family ulp budget of the scalar reference.  ``erfc`` and ``lgamma``
+# have no numpy ufunc and are mapped to the C library functions the scalar
+# kernels call (bit for bit); ``exp``/``log``/``log1p`` are numpy ufuncs whose
+# last-bit platform differences the equivalence tests bound.  The constants
+# below mirror ``distributions``; a unit test pins the two copies equal.
+
+
+_SQRT_TWO: Final = math.sqrt(2.0)
+_SQRT_TWO_PI: Final = math.sqrt(2.0 * 3.141592653589793)
+
+_GAMMA_FPMIN: Final = 1e-300
+_GAMMA_EPS: Final = 2e-16
+_GAMMA_MAXIT: Final = 512
+_BRACKET_MAXIT: Final = 2048
+_BISECT_ITERS: Final = 200
+_STABLE_PREFACTOR_SHAPE: Final = 512.0
+_TINY_POSITIVE: Final = 5e-324  # smallest positive (subnormal) built-in float
+
+# Acklam's inverse-normal rational-approximation coefficients (central branch,
+# lower tail, upper tail); the scalar ``_normal_ppf`` mirrors them from
+# ``distributions``, where a unit test pins the two copies equal.
+_ACKLAM_A: Final[tuple[float, ...]] = (
+    -39.69683028665376,
+    220.9460984245205,
+    -275.9285104469687,
+    138.357751867269,
+    -30.66479806614716,
+    2.506628277459239,
+)
+_ACKLAM_B: Final[tuple[float, ...]] = (
+    -54.47609879822406,
+    161.5858368580409,
+    -155.6989798598866,
+    66.80131188771972,
+    -13.28068155288572,
+)
+_ACKLAM_C: Final[tuple[float, ...]] = (
+    -0.007784894002430293,
+    -0.3223964580411365,
+    -2.400758277161838,
+    -2.549732539343734,
+    4.374664141464968,
+    2.938163982698783,
+)
+_ACKLAM_D: Final[tuple[float, ...]] = (
+    0.007784695709041462,
+    0.3224671290700398,
+    2.445134137142996,
+    3.754408661907416,
+)
+
+
+def _mapped(func: Callable[[float], float], array: Any) -> Any:
+    """Map a scalar C math function over a float64 array element by element.
+
+    The result is bit for bit what the scalar path computes with the same
+    function, because it is the same C call on the same doubles.  ADR-0025
+    uses it for every transcendental the scalar kernels call (``erfc``,
+    ``lgamma``, ``log``, ``exp``, ``log1p``): numpy's ufuncs may differ from
+    the C library's in the last bit between platforms, and the mapping makes
+    the array result identical by construction.  Only exactly rounded IEEE
+    operations (``sqrt``, ``+``, ``-``, ``*``, ``/``) stay numpy ufuncs.
+
+    :param func: a one-argument scalar float function (``math.erfc`` et al.).
+    :param array: a float64 ndarray of any shape.
+    :returns: a float64 ndarray of the same shape.
+    """
+
+    np = _numpy()
+    flat = np.asarray(array, dtype=np.float64).ravel()
+    mapped = np.fromiter(map(func, flat.tolist()), dtype=np.float64, count=flat.size)
+    return mapped.reshape(np.shape(array))
+
+
+def _normal_cdf(x: Any, p: Mapping[str, Any]) -> Any:
+    """The normal CDF ``0.5 * erfc(-(x - mu) / (sigma * sqrt(2)))``, erfc mapped.
+
+    The arithmetic around ``erfc`` is exactly rounded IEEE 754 and ``erfc`` is
+    the scalar kernel's own C function, so the array result is bit for bit the
+    scalar kernel's value.
+    """
+
+    z = -(x - p["mu"]) / (p["sigma"] * _SQRT_TWO)
+    return 0.5 * _mapped(math.erfc, z)
+
+
+def _normal_sf(x: Any, p: Mapping[str, Any]) -> Any:
+    """The normal survival ``0.5 * erfc((x - mu) / (sigma * sqrt(2)))``, erfc mapped.
+
+    Bit for bit the scalar kernel's value, as in :func:`_normal_cdf`.
+    """
+
+    z = (x - p["mu"]) / (p["sigma"] * _SQRT_TWO)
+    return 0.5 * _mapped(math.erfc, z)
+
+
+def _horner(coeffs: tuple[float, ...], x: Any) -> Any:
+    """Evaluate a polynomial by Horner's rule in the scalar kernels' nesting order.
+
+    ``((c0*x + c1)*x + c2) ...`` is exactly this loop, so the array result
+    performs the scalar polynomial's operations in the same order.
+    """
+
+    result = coeffs[0]
+    for coefficient in coeffs[1:]:
+        result = result * x + coefficient
+    return result
+
+
+def _normal_ppf_std(q: Any) -> Any:
+    """The standard-normal quantile: Acklam's approximation plus two Newton steps.
+
+    The vectorized mirror of the scalar ``_normal_ppf``: the same three
+    branches with the same polynomials in the same order, the same Newton
+    refinement, and the same zero-density guard (an element whose density
+    underflows to zero keeps its approximation, exactly where the scalar
+    ``break`` leaves it).  Every transcendental (``erfc``, ``log``,
+    ``log1p``, ``exp``) is mapped to the scalar kernel's C function, so the
+    result is bit for bit the scalar kernel's value; ``sqrt`` is correctly
+    rounded in IEEE 754 and stays a numpy ufunc.
+    """
+
+    np = _numpy()
+    lower_edge = 0.02425
+    upper_edge = 1.0 - lower_edge
+    lower_tail = q < lower_edge
+    upper_tail = q > upper_edge
+    # Every branch formula is defined on the whole open interval (0, 1), so
+    # each is evaluated everywhere and selected by mask — the selected value
+    # uses exactly the scalar branch's operations.
+    q_low = np.sqrt(-2.0 * _mapped(math.log, q))
+    num_low = _horner(_ACKLAM_C, q_low)
+    den_low = _horner((*_ACKLAM_D, 1.0), q_low)
+    result_low = num_low / den_low
+    q_high = np.sqrt(-2.0 * _mapped(math.log1p, -q))
+    num_high = _horner(_ACKLAM_C, q_high)
+    den_high = _horner((*_ACKLAM_D, 1.0), q_high)
+    result_high = -num_high / den_high
+    q_central = q - 0.5
+    r = q_central * q_central
+    num_central = _horner(_ACKLAM_A, r)
+    den_central = _horner((*_ACKLAM_B, 1.0), r)
+    result_central = num_central * q_central / den_central
+    result = np.where(lower_tail, result_low, np.where(upper_tail, result_high, result_central))
+    for _ in range(2):
+        error = 0.5 * _mapped(math.erfc, -result / _SQRT_TWO) - q
+        density = _mapped(math.exp, -(result * result) / 2.0) / _SQRT_TWO_PI
+        step = density > 0.0  # the scalar's zero-density break, frozen per element
+        # The zero-density elements keep their approximation; the division the
+        # masked branch computes for them is discarded (its warning is
+        # silenced by the caller's errstate), exactly as the scalar break.
+        result = np.where(step, result - error / density, result)
+    return result
+
+
+def _normal_ppf(q: Any, p: Mapping[str, Any]) -> Any:
+    """The normal quantile ``mu + sigma * Phi^{-1}(q)`` at probability ``q``."""
+    return p["mu"] + p["sigma"] * _normal_ppf_std(q)
+
+
+def _lognormal_cdf(x: Any, p: Mapping[str, Any]) -> Any:
+    """The lognormal CDF: the normal CDF at ``log(x)``, ``0`` at or below zero."""
+    np = _numpy()
+    positive = x > 0.0
+    log_x = _mapped(math.log, np.where(positive, x, 1.0))
+    z = -(log_x - p["mu_log"]) / (p["sigma_log"] * _SQRT_TWO)
+    return np.where(positive, 0.5 * _mapped(math.erfc, z), 0.0)
+
+
+def _lognormal_sf(x: Any, p: Mapping[str, Any]) -> Any:
+    """The lognormal survival: the normal survival at ``log(x)``, ``1`` at or below zero."""
+    np = _numpy()
+    positive = x > 0.0
+    log_x = _mapped(math.log, np.where(positive, x, 1.0))
+    z = (log_x - p["mu_log"]) / (p["sigma_log"] * _SQRT_TWO)
+    return np.where(positive, 0.5 * _mapped(math.erfc, z), 1.0)
+
+
+def _exp_or_inf(value: float) -> float:
+    """``math.exp`` saturating to ``inf`` on overflow, like the scalar helper.
+
+    The scalar ``_exp_or_inf`` turns the ``OverflowError`` of an overflowing
+    quantile into ``inf``; the mapped element function reproduces that so the
+    array result is bit for bit the scalar kernel's value.
+    """
+
+    try:
+        return math.exp(value)
+    except OverflowError:
+        return float("inf")
+
+
+def _lgamma_of(shape: Any) -> Any:
+    """``lgamma(shape)`` for the direct-prefactor elements; a safe dummy elsewhere.
+
+    Shapes at or above ``_STABLE_PREFACTOR_SHAPE`` take the scalar fallback's
+    deviance form, which never calls ``lgamma``; mapping ``lgamma`` there
+    would raise ``OverflowError`` for shapes the scalar kernel handles fine,
+    so those elements get ``lgamma(1.0) = 0.0``, which no branch reads.
+    """
+
+    np = _numpy()
+    return _mapped(math.lgamma, np.where(shape < _STABLE_PREFACTOR_SHAPE, shape, 1.0))
+
+
+def _lognormal_ppf(q: Any, p: Mapping[str, Any]) -> Any:
+    """The lognormal quantile ``exp(mu_log + sigma_log * Phi^{-1}(q))`` at ``q``.
+
+    The mapped exponential saturates to ``inf`` on overflow exactly where the
+    scalar ``_exp_or_inf`` turns the ``OverflowError`` into ``inf``.
+    """
+    return _mapped(_exp_or_inf, p["mu_log"] + p["sigma_log"] * _normal_ppf_std(q))
+
+
+def _regularized_gamma_pq(
+    shape: Any, value: Any, lgamma_shape: Any | None = None
+) -> tuple[Any, Any]:
+    """The regularized lower/upper incomplete gamma ratios ``(P, Q)``, array-wide.
+
+    The vectorized mirror of the scalar ``_regularized_gamma_pq``: the
+    convergent power series where ``value < shape + 1``, the modified-Lentz
+    continued fraction elsewhere, the same iteration budgets, convergence
+    criteria and clamping.  An element that converges freezes at its
+    convergence value exactly where the scalar ``break`` leaves it; an element
+    that exhausts its budget raises the scalar's own ``ArithmeticError``.
+    Every transcendental (``log``, ``exp``, ``lgamma``) is the scalar kernel's
+    own mapped C function, so the ratios are bit for bit the scalar kernel's
+    values.  Elements with ``shape >= _STABLE_PREFACTOR_SHAPE`` take no branch
+    here and fall back to the scalar kernel element by element (imported
+    lazily: ``distributions`` imports this module).  ``lgamma_shape`` carries
+    precomputed per-element ``lgamma(shape)`` for callers that hold the shape
+    fixed across many evaluations (the quantile bisection); ``None`` maps
+    ``math.lgamma`` over the direct-prefactor shapes.
+    """
+
+    np = _numpy()
+    direct = shape < _STABLE_PREFACTOR_SHAPE
+    if lgamma_shape is None:
+        lgamma_shape = _lgamma_of(shape)
+    P = np.zeros_like(value)  # value <= 0: the scalar returns (0.0, 1.0)
+    Q = np.ones_like(value)
+    positive = value > 0.0
+    series = direct & positive & (value < shape + 1.0)
+    continued_fraction = direct & positive & ~series
+    # The prefactor the scalar builds from (-value, shape*log(value), -lgamma(shape)),
+    # summed left to right below the stable-shape threshold; larger shapes fall back.
+    # ``math.log`` and ``math.exp`` run only on the branch elements: the scalar
+    # kernel evaluates them only inside the series/continued-fraction branches,
+    # whose prefactor is the log of a density prefactor and stays below zero,
+    # so the mapped exponentiation can never see an overflowing argument.
+    branch = series | continued_fraction
+    log_value = np.zeros_like(value)
+    log_value[branch] = _mapped(math.log, value[branch])
+    prefactor = (-value + shape * log_value) - lgamma_shape
+    exp_prefactor = np.zeros_like(value)
+    exp_prefactor[branch] = _mapped(math.exp, prefactor[branch])
+    if series.any():
+        term = np.where(series, 1.0 / shape, 0.0)
+        total = term.copy()
+        current = np.where(series, shape, 1.0)
+        active = series.copy()
+        for _ in range(_GAMMA_MAXIT):
+            current = current + 1.0
+            term_new = term * (value / current)
+            total_new = total + term_new
+            converged = active & (np.abs(term_new) <= np.abs(total_new) * _GAMMA_EPS)
+            # The scalar applies the iteration's update before its convergence
+            # break, so the converged value includes this iteration's term.
+            term = np.where(active, term_new, term)
+            total = np.where(active, total_new, total)
+            active = active & ~converged
+            if not active.any():
+                break
+        else:
+            raise ArithmeticError("gamma series expansion failed to converge")
+        lower = np.where(total * exp_prefactor < 1.0, total * exp_prefactor, 1.0)
+        P = np.where(series, lower, P)
+        Q = np.where(series, 1.0 - lower, Q)
+    if continued_fraction.any():
+        b = np.where(continued_fraction, value + 1.0 - shape, 0.0)
+        c = np.full_like(value, 1.0 / _GAMMA_FPMIN)
+        d = np.where(continued_fraction, 1.0 / np.where(continued_fraction, b, 1.0), 1.0)
+        h = d.copy()
+        active = continued_fraction.copy()
+        for index in range(1, _GAMMA_MAXIT + 1):
+            coefficient = -index * (index - shape)
+            b = b + 2.0
+            d = coefficient * d + b
+            d = np.where(np.abs(d) < _GAMMA_FPMIN, np.copysign(_GAMMA_FPMIN, d), d)
+            c = b + coefficient / c
+            c = np.where(np.abs(c) < _GAMMA_FPMIN, np.copysign(_GAMMA_FPMIN, c), c)
+            d = 1.0 / d
+            delta = d * c
+            h_new = h * delta
+            converged = active & (np.abs(delta - 1.0) <= _GAMMA_EPS)
+            h = np.where(active, h_new, h)
+            active = active & ~converged
+            if not active.any():
+                break
+        else:
+            raise ArithmeticError("gamma continued fraction failed to converge")
+        upper = exp_prefactor * h
+        upper = np.where(upper < 1.0, upper, 1.0)
+        upper = np.where(upper > 0.0, upper, 0.0)
+        P = np.where(continued_fraction, 1.0 - upper, P)
+        Q = np.where(continued_fraction, upper, Q)
+    large = ~direct
+    if large.any():
+        # Lazy import: ``distributions`` imports this module at load time.
+        from veridist.statistics import distributions as _distributions
+
+        flat_p = P.ravel().copy()
+        flat_q = Q.ravel().copy()
+        flat_shape = shape.ravel()
+        flat_value = value.ravel()
+        for flat_index in np.flatnonzero(large.ravel()).tolist():
+            scalar_p, scalar_q = _distributions._regularized_gamma_pq(
+                float(flat_shape[flat_index]), float(flat_value[flat_index])
+            )
+            flat_p[flat_index] = scalar_p
+            flat_q[flat_index] = scalar_q
+        P = flat_p.reshape(P.shape)
+        Q = flat_q.reshape(Q.shape)
+    return P, Q
+
+
+def _gamma_cdf(x: Any, p: Mapping[str, Any]) -> Any:
+    """The gamma CDF: the regularized lower incomplete ratio ``P(shape, x/scale)``."""
+    return _regularized_gamma_pq(p["shape"], x / p["scale"])[0]
+
+
+def _gamma_sf(x: Any, p: Mapping[str, Any]) -> Any:
+    """The gamma survival: the regularized upper incomplete ratio ``Q(shape, x/scale)``."""
+    return _regularized_gamma_pq(p["shape"], x / p["scale"])[1]
+
+
+def _gamma_ppf(q: Any, p: Mapping[str, Any]) -> Any:
+    """The gamma quantile: bracket expansion plus the fixed log-domain bisection.
+
+    The vectorized mirror of the scalar ``_inverse_by_bisection`` driven by the
+    gamma CDF and survival: the same zero-quantile test at the smallest
+    subnormal, the same doubling bracket budget, and the same fixed bisection
+    count with the survival-function comparison above one half.  ``lgamma(shape)``
+    is mapped once per element because the shape is fixed across the bisection.
+    """
+
+    np = _numpy()
+    shape = p["shape"]
+    scale = p["scale"]
+    lgamma_shape = _lgamma_of(shape)
+    broadcast_shape = np.shape(q)
+    # The zero-quantile test: the CDF at the smallest subnormal already reaches q.
+    at_tiny = _regularized_gamma_pq(shape, _TINY_POSITIVE / scale, lgamma_shape)[0]
+    zero = at_tiny >= q
+    # The bracket: double until the CDF reaches q, freezing bracketed elements.
+    # The doubling skips the elements bracketed by this very iteration, exactly
+    # where the scalar kernel's ``break`` precedes its ``upper *= 2.0``.
+    upper = np.ones(broadcast_shape)
+    unbracketed = ~zero
+    for _ in range(_BRACKET_MAXIT):
+        p_upper = _regularized_gamma_pq(shape, upper / scale, lgamma_shape)[0]
+        still = unbracketed & (p_upper < q)
+        upper = np.where(still, upper * 2.0, upper)
+        unbracketed = still
+        if not unbracketed.any():
+            break
+    else:
+        raise ArithmeticError("unable to bracket distribution quantile")
+    # The fixed bisection count, in the log domain, on the complement branch above 1/2.
+    lower = np.full(broadcast_shape, _TINY_POSITIVE)
+    complement = 1.0 - q
+    use_survival = q > 0.5
+    for _ in range(_BISECT_ITERS):
+        # The scalar's midpoint formula with the same mapped C functions: the
+        # bisection comparisons are sensitive to a last-bit difference in the
+        # CDF, so the midpoint sequence must be bit for bit the scalar's.
+        midpoint = _mapped(
+            math.exp, 0.5 * (_mapped(math.log, lower) + _mapped(math.log, upper))
+        )
+        p_mid, q_mid = _regularized_gamma_pq(shape, midpoint / scale, lgamma_shape)
+        take_lower = np.where(use_survival, q_mid > complement, p_mid < q)
+        lower = np.where(take_lower, midpoint, lower)
+        upper = np.where(take_lower, upper, midpoint)
+    result = (lower + upper) / 2.0
+    return np.where(zero, 0.0, result)
+
+
 NATIVE_LOGPDF: Final[Mapping[FamilyId, ArrayKernel]] = {
     FamilyId.EXPONENTIAL: _exponential_logpdf,
     FamilyId.WEIBULL_MIN: _weibull_min_logpdf,
@@ -503,19 +906,36 @@ NATIVE_CDF: Final[Mapping[FamilyId, ArrayKernel]] = {
     FamilyId.EXPONENTIAL: _exponential_cdf,
     FamilyId.WEIBULL_MIN: _weibull_min_cdf,
     FamilyId.GUMBEL_RIGHT: _gumbel_right_cdf,
+    FamilyId.NORMAL: _normal_cdf,
+    FamilyId.LOGNORMAL: _lognormal_cdf,
+    FamilyId.GAMMA: _gamma_cdf,
 }
 NATIVE_SF: Final[Mapping[FamilyId, ArrayKernel]] = {
     FamilyId.EXPONENTIAL: _exponential_sf,
     FamilyId.WEIBULL_MIN: _weibull_min_sf,
     FamilyId.GUMBEL_RIGHT: _gumbel_right_sf,
+    FamilyId.NORMAL: _normal_sf,
+    FamilyId.LOGNORMAL: _lognormal_sf,
+    FamilyId.GAMMA: _gamma_sf,
 }
 NATIVE_PPF: Final[Mapping[FamilyId, ArrayKernel]] = {
     FamilyId.EXPONENTIAL: _exponential_ppf,
     FamilyId.WEIBULL_MIN: _weibull_min_ppf,
     FamilyId.GUMBEL_RIGHT: _gumbel_right_ppf,
+    FamilyId.NORMAL: _normal_ppf,
+    FamilyId.LOGNORMAL: _lognormal_ppf,
+    FamilyId.GAMMA: _gamma_ppf,
 }
-#: The families evaluated by numpy-native kernels; the others wrap the scalar kernels.
-NATIVE_FAMILIES: Final = frozenset(NATIVE_LOGPDF)
+#: The families with at least one numpy-native kernel.  A family in this set runs
+#: every operation through ``evaluate_native``; its ``logpdf`` (when not itself
+#: native) is still the wrapped scalar kernel, whose float64 result passes through
+#: unchanged.
+NATIVE_FAMILIES: Final = (
+    frozenset(NATIVE_LOGPDF)
+    | frozenset(NATIVE_CDF)
+    | frozenset(NATIVE_SF)
+    | frozenset(NATIVE_PPF)
+)
 
 
 def evaluate_native(kernel: ArrayKernel, point: Any, parameters: Mapping[str, Any]) -> Any:
