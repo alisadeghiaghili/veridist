@@ -194,8 +194,12 @@ class NormalCdfSfParityTests(unittest.TestCase):
                 point = mu + sigma * z
                 got_cdf = cdf("normal", point, mu=mu, sigma=sigma)
                 got_sf = sf("normal", point, mu=mu, sigma=sigma)
-                want_cdf = _scalar_reference("cdf", FamilyId.NORMAL, point, {"mu": mu, "sigma": sigma})
-                want_sf = _scalar_reference("sf", FamilyId.NORMAL, point, {"mu": mu, "sigma": sigma})
+                want_cdf = _scalar_reference(
+                    "cdf", FamilyId.NORMAL, point, {"mu": mu, "sigma": sigma}
+                )
+                want_sf = _scalar_reference(
+                    "sf", FamilyId.NORMAL, point, {"mu": mu, "sigma": sigma}
+                )
                 _assert_within_budget(self, got_cdf, want_cdf, exact=True)
                 _assert_within_budget(self, got_sf, want_sf, exact=True)
 
@@ -207,7 +211,9 @@ class NormalPpfParityTests(unittest.TestCase):
                 with self.subTest(mu=mu, sigma=sigma, q=probability):
                     point = np.array([probability])
                     got = ppf("normal", point, mu=mu, sigma=sigma)
-                    want = _scalar_reference("ppf", FamilyId.NORMAL, point, {"mu": mu, "sigma": sigma})
+                    want = _scalar_reference(
+                        "ppf", FamilyId.NORMAL, point, {"mu": mu, "sigma": sigma}
+                    )
                     _assert_within_budget(self, got, want)
 
 
