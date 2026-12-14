@@ -146,7 +146,8 @@ class GammaCdfSfParityTests(unittest.TestCase):
 
 class GammaPpfParityTests(unittest.TestCase):
     def test_gamma_ppf_matches_the_scalar_reference_on_a_wide_grid(self) -> None:
-        for shape, scale in ((0.5, 1.0), (2.0, 1.0), (20.0, 1.0), (2.0, 1e-3), (2.0, 1e6)):
+        for shape, scale in ((0.5, 1.0), (2.0, 1.0), (20.0, 1.0), (2.0, 1e-3), (2.0, 1e6),
+                             (600.0, 1.0)):
             for probability in _PROBABILITIES:
                 with self.subTest(shape=shape, scale=scale, q=probability):
                     point = np.array([probability])
