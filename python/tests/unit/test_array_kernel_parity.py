@@ -42,6 +42,7 @@ _GAMMA_POINTS = (0.0, -1.0, 1e-12, 1e-3, 0.5, 1.0, 3.0, 25.0, 500.0, 5e3, 1e8)
 #: Probabilities spanning the Acklam branch boundaries (0.02425 and 1 - 0.02425),
 #: the two bisection complement branches, and both representable tails.
 _PROBABILITIES = (
+    5e-324,
     1e-300,
     1e-6,
     0.024249999,

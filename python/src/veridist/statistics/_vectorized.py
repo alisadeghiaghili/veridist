@@ -658,8 +658,10 @@ def _normal_ppf_std(q: Any) -> Any:
         error = 0.5 * _mapped(math.erfc, -result / _SQRT_TWO) - q
         density = _mapped(math.exp, -(result * result) / 2.0) / _SQRT_TWO_PI
         step = density > 0.0  # the scalar's zero-density break, frozen per element
-        safe = np.where(step, density, 1.0)
-        result = np.where(step, result - error / safe, result)
+        # The zero-density elements keep their approximation; the division the
+        # masked branch computes for them is discarded (its warning is
+        # silenced by the caller's errstate), exactly as the scalar break.
+        result = np.where(step, result - error / density, result)
     return result
 
 
@@ -754,13 +756,16 @@ def _regularized_gamma_pq(
     continued_fraction = direct & positive & ~series
     # The prefactor the scalar builds from (-value, shape*log(value), -lgamma(shape)),
     # summed left to right below the stable-shape threshold; larger shapes fall back.
-    log_value = _mapped(math.log, np.where(positive, value, 1.0))
+    # ``math.log`` and ``math.exp`` run only on the branch elements: the scalar
+    # kernel evaluates them only inside the series/continued-fraction branches,
+    # whose prefactor is the log of a density prefactor and stays below zero,
+    # so the mapped exponentiation can never see an overflowing argument.
+    branch = series | continued_fraction
+    log_value = np.zeros_like(value)
+    log_value[branch] = _mapped(math.log, value[branch])
     prefactor = (-value + shape * log_value) - lgamma_shape
-    # ``math.exp`` raises on overflow; the scalar exponentiates only branch
-    # elements, whose prefactor is the log of a density prefactor and stays
-    # below zero.  Off-branch elements get a safely tiny argument whose
-    # result no branch reads.
-    exp_prefactor = _mapped(math.exp, np.where(series | continued_fraction, prefactor, -1000.0))
+    exp_prefactor = np.zeros_like(value)
+    exp_prefactor[branch] = _mapped(math.exp, prefactor[branch])
     if series.any():
         term = np.where(series, 1.0 / shape, 0.0)
         total = term.copy()
