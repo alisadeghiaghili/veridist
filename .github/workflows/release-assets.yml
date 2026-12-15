@@ -140,6 +140,16 @@ jobs:
             echo "release $RELEASE_TAG already exists; not creating it again" >&2
             exit 1
           fi
+          # Temporary diagnostic: probe the run token's contents:write on the
+          # releases endpoint with a draft release, create it, then delete it.
+          echo "::warning::token-headers::$(curl -sS -o /dev/null -D - -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY" | tr -d '\r' | grep -iE '^(x-oauth-scopes|HTTP)' | tr '\n' ' ' || true)"
+          probe_id="$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$RELEASE_TAG" -f target_commitish="$RELEASE_SHA" -f name="write-probe" -f body="write-probe" -f draft=true --jq '.id' 2>/dev/null)" || true
+          if [[ -n "$probe_id" ]]; then
+            echo "::warning::token-write-probe::draft release $probe_id created; deleting it"
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$probe_id" >/dev/null 2>&1 || true
+          else
+            echo "::error::token-write-probe::POST /releases failed - the run token lacks contents:write"
+          fi
           # The runner logs are not reachable from every maintainer network,
           # so surface a failed release creation through a check annotation.
           if ! gh release create "$RELEASE_TAG" \
