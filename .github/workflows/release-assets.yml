@@ -140,12 +140,18 @@ jobs:
             echo "release $RELEASE_TAG already exists; not creating it again" >&2
             exit 1
           fi
-          gh release create "$RELEASE_TAG" \
+          # The runner logs are not reachable from every maintainer network,
+          # so surface a failed release creation through a check annotation.
+          if ! gh release create "$RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$RELEASE_SHA" \
             --title "veridist $RELEASE_VERSION" \
             --notes-file ../release-notes.md \
-            dist/*.whl dist/*.tar.gz
+            dist/*.whl dist/*.tar.gz 2>../release-create-stderr.log; then
+            echo "::error title=release-create::$(tr '\n' ' ' <../release-create-stderr.log | head -c 2000)"
+            cat ../release-create-stderr.log >&2
+            exit 1
+          fi
       - name: Dispatch the publish workflow for the new release
         shell: bash
         env:
