@@ -140,20 +140,19 @@ jobs:
             echo "release $RELEASE_TAG already exists; not creating it again" >&2
             exit 1
           fi
-          # Temporary diagnostic: DELETE on a nonexistent release id separates
-          # a missing write permission (403) from a merely absent resource
-          # (404) without creating or deleting anything.
-          probe_code="$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/99999999" || true)"
-          if [[ "$probe_code" == "403" ]]; then
-            echo "::error::token-write-probe::DELETE /releases/99999999 -> 403 (the run token lacks contents:write)"
-          elif [[ "$probe_code" == "404" ]]; then
-            echo "::warning::token-write-probe::DELETE /releases/99999999 -> 404 (the run token HAS contents:write; the resource is absent as expected)"
+          # Temporary diagnostic: a valid draft POST to the releases endpoint
+          # separates a token permission failure (403) from a working write
+          # path; the probe draft is deleted again immediately.
+          probe_out="$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" -F tag_name="$RELEASE_TAG" -F target_commitish="$RELEASE_SHA" -F name=write-probe -F body=write-probe -F draft=true --jq .id 2>&1)" && probe_status=0 || probe_status=$?
+          if [[ $probe_status -eq 0 && "$probe_out" =~ ^[0-9]+$ ]]; then
+            echo "::warning::token-write-probe::draft POST /releases -> 201 (id $probe_out); deleting it"
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$probe_out" >/dev/null 2>&1 || true
           else
-            echo "::warning::token-write-probe::DELETE /releases/99999999 -> HTTP $probe_code"
+            echo "::error::token-write-probe::draft POST /releases failed (exit $probe_status): $(echo "$probe_out" | tr '\n' ' ' | head -c 800)"
           fi
           # The runner logs are not reachable from every maintainer network,
           # so surface a failed release creation through a check annotation.
-          if ! GH_TRACE=1 gh release create "$RELEASE_TAG" \
+          if ! GH_DEBUG=1 gh release create "$RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$RELEASE_SHA" \
             --title "veridist $RELEASE_VERSION" \
