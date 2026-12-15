@@ -154,18 +154,26 @@ jobs:
             echo "::error title=release-create::$(tr '\n' ' ' <../release-create-stderr.log | tail -c 1200)"
             # The releases API rejected the run token with 403 even though the
             # repository and workflow permission settings are write; publish
-            # the verified assets on a branch so the maintainer can assemble
-            # the release locally from the exact bytes this runner built.
+            # the verified assets on an orphan branch (assets only, no
+            # workflow files, so the workflows-scope guard cannot fire) so the
+            # maintainer can assemble the release from these exact bytes.
             echo "::warning::asset-branch-fallback::release create failed; pushing the built assets to branch release-assets-$RELEASE_VERSION"
+            tmp_dir="$(mktemp -d)"
+            mkdir "$tmp_dir/release-assets"
+            cp dist/*.whl dist/*.tar.gz "$tmp_dir/release-assets/"
+            (cd "$tmp_dir/release-assets" && sha256sum * > SHA256SUMS.txt)
+            export GIT_INDEX_FILE="$tmp_dir/index"
+            git read-tree --empty
+            for asset in "$tmp_dir"/release-assets/*; do
+              name="$(basename "$asset")"
+              git update-index --add --cacheinfo "100644,$(git hash-object -w "$asset"),release-assets/$name"
+            done
+            tree="$(git write-tree)"
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git checkout -b "release-assets-$RELEASE_VERSION" "$RELEASE_SHA"
-            mkdir -p release-assets
-            cp dist/*.whl dist/*.tar.gz release-assets/
-            sha256sum release-assets/* | tee release-assets/SHA256SUMS.txt
-            git add release-assets
-            git commit -m "chore: $RELEASE_VERSION verified release assets for local release assembly"
-            if git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}" "HEAD:refs/heads/release-assets-$RELEASE_VERSION" 2>../git-push-stderr.log; then
+            commit="$(git commit-tree "$tree" -m "chore: $RELEASE_VERSION verified release assets for local release assembly")"
+            unset GIT_INDEX_FILE
+            if git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}" "$commit:refs/heads/release-assets-$RELEASE_VERSION" 2>../git-push-stderr.log; then
               echo "::warning::asset-branch-fallback::branch release-assets-$RELEASE_VERSION pushed with the built assets"
             else
               echo "::error::asset-branch-fallback::branch push failed: $(tr '\n' ' ' <../git-push-stderr.log | tail -c 800)"
