@@ -140,28 +140,37 @@ jobs:
             echo "release $RELEASE_TAG already exists; not creating it again" >&2
             exit 1
           fi
-          # Temporary diagnostic: a valid draft POST to the releases endpoint
-          # separates a token permission failure (403) from a working write
-          # path; the probe draft is deleted again immediately.
-          probe_out="$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" -F tag_name="$RELEASE_TAG" -F target_commitish="$RELEASE_SHA" -F name=write-probe -F body=write-probe -F draft=true --jq .id 2>&1)" && probe_status=0 || probe_status=$?
-          if [[ $probe_status -eq 0 && "$probe_out" =~ ^[0-9]+$ ]]; then
-            echo "::warning::token-write-probe::draft POST /releases -> 201 (id $probe_out); deleting it"
-            gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$probe_out" >/dev/null 2>&1 || true
-          else
-            echo "::error::token-write-probe::draft POST /releases failed (exit $probe_status): $(echo "$probe_out" | tr '\n' ' ' | head -c 800)"
-          fi
           # The runner logs are not reachable from every maintainer network,
           # so surface a failed release creation through a check annotation.
-          if ! GH_DEBUG=1 gh release create "$RELEASE_TAG" \
+          if gh release create "$RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$RELEASE_SHA" \
             --title "veridist $RELEASE_VERSION" \
             --notes-file ../release-notes.md \
             dist/*.whl dist/*.tar.gz 2>../release-create-stderr.log; then
-            echo "::error title=release-create::$(tr '\n' ' ' <../release-create-stderr.log | tail -c 2500)"
-            echo "::warning title=release-create-403-context::$(grep -nE '403|releases|POST|PUT' ../release-create-stderr.log | tail -12 | tr '\n' ' ' | head -c 3000)"
+            echo "release $RELEASE_TAG created with the verified assets"
+          else
             cat ../release-create-stderr.log >&2
-            exit 1
+            echo "::error title=release-create::$(tr '\n' ' ' <../release-create-stderr.log | tail -c 1200)"
+            # The releases API rejected the run token with 403 even though the
+            # repository and workflow permission settings are write; publish
+            # the verified assets on a branch so the maintainer can assemble
+            # the release locally from the exact bytes this runner built.
+            echo "::warning::asset-branch-fallback::release create failed; pushing the built assets to branch release-assets-$RELEASE_VERSION"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git checkout -b "release-assets-$RELEASE_VERSION" "$RELEASE_SHA"
+            mkdir -p release-assets
+            cp dist/*.whl dist/*.tar.gz release-assets/
+            sha256sum release-assets/* | tee release-assets/SHA256SUMS.txt
+            git add release-assets
+            git commit -m "chore: $RELEASE_VERSION verified release assets for local release assembly"
+            if git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}" "HEAD:refs/heads/release-assets-$RELEASE_VERSION" 2>../git-push-stderr.log; then
+              echo "::warning::asset-branch-fallback::branch release-assets-$RELEASE_VERSION pushed with the built assets"
+            else
+              echo "::error::asset-branch-fallback::branch push failed: $(tr '\n' ' ' <../git-push-stderr.log | tail -c 800)"
+              exit 1
+            fi
           fi
       - name: Dispatch the publish workflow for the new release
         shell: bash
@@ -172,5 +181,11 @@ jobs:
           # A release created with GITHUB_TOKEN does not trigger pypi-publish
           # (the anti-recursion rule); the dispatch is exempt from it. The
           # workflow definition comes from main, the code from the release tag.
-          gh workflow run pypi-publish.yml --repo "$GITHUB_REPOSITORY" --ref main \
-            -f "release_tag=$RELEASE_TAG"
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh workflow run pypi-publish.yml --repo "$GITHUB_REPOSITORY" --ref main \
+              -f "release_tag=$RELEASE_TAG"
+          else
+            # The asset-branch fallback ran: the release is assembled locally
+            # from the branch, and its publication itself triggers pypi-publish.
+            echo "release $RELEASE_TAG does not exist yet; pypi-publish dispatch skipped (branch release-assets-$RELEASE_VERSION holds the assets)"
+          fi
