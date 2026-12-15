@@ -79,8 +79,13 @@ jobs:
         run: |
           set -euo pipefail
           for workflow in v1-ci.yml mutation.yml; do
+            # The server-side --status filter intermittently misses indexed
+            # runs of this repository (observed for the mutation runs of the
+            # release commits), so list the commit's runs and filter the
+            # conclusions client-side; the gate semantics are unchanged.
             count="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" \
-              --commit "$RELEASE_SHA" --status success --json databaseId --jq 'length')"
+              --commit "$RELEASE_SHA" --json status,conclusion \
+              --jq '[.[] | select(.status == "completed" and .conclusion == "success")] | length')"
             if [[ "$count" -lt 1 ]]; then
               echo "no successful $workflow run for commit $RELEASE_SHA; the release is not created" >&2
               exit 1
