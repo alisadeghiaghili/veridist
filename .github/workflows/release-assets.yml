@@ -140,25 +140,27 @@ jobs:
             echo "release $RELEASE_TAG already exists; not creating it again" >&2
             exit 1
           fi
-          # Temporary diagnostic: probe the run token's contents:write on the
-          # releases endpoint with a draft release, create it, then delete it.
-          echo "::warning::token-headers::$(curl -sS -o /dev/null -D - -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY" | tr -d '\r' | grep -iE '^(x-oauth-scopes|HTTP)' | tr '\n' ' ' || true)"
-          probe_id="$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$RELEASE_TAG" -f target_commitish="$RELEASE_SHA" -f name="write-probe" -f body="write-probe" -f draft=true --jq '.id' 2>/dev/null)" || true
-          if [[ -n "$probe_id" ]]; then
-            echo "::warning::token-write-probe::draft release $probe_id created; deleting it"
-            gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$probe_id" >/dev/null 2>&1 || true
+          # Temporary diagnostic: DELETE on a nonexistent release id separates
+          # a missing write permission (403) from a merely absent resource
+          # (404) without creating or deleting anything.
+          probe_code="$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/99999999" || true)"
+          if [[ "$probe_code" == "403" ]]; then
+            echo "::error::token-write-probe::DELETE /releases/99999999 -> 403 (the run token lacks contents:write)"
+          elif [[ "$probe_code" == "404" ]]; then
+            echo "::warning::token-write-probe::DELETE /releases/99999999 -> 404 (the run token HAS contents:write; the resource is absent as expected)"
           else
-            echo "::error::token-write-probe::POST /releases failed - the run token lacks contents:write"
+            echo "::warning::token-write-probe::DELETE /releases/99999999 -> HTTP $probe_code"
           fi
           # The runner logs are not reachable from every maintainer network,
           # so surface a failed release creation through a check annotation.
-          if ! gh release create "$RELEASE_TAG" \
+          if ! GH_TRACE=1 gh release create "$RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$RELEASE_SHA" \
             --title "veridist $RELEASE_VERSION" \
             --notes-file ../release-notes.md \
             dist/*.whl dist/*.tar.gz 2>../release-create-stderr.log; then
-            echo "::error title=release-create::$(tr '\n' ' ' <../release-create-stderr.log | head -c 2000)"
+            echo "::error title=release-create::$(tr '\n' ' ' <../release-create-stderr.log | tail -c 2500)"
+            echo "::warning title=release-create-403-context::$(grep -nE '403|releases|POST|PUT' ../release-create-stderr.log | tail -12 | tr '\n' ' ' | head -c 3000)"
             cat ../release-create-stderr.log >&2
             exit 1
           fi
